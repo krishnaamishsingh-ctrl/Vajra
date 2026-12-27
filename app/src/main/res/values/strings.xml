@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vajra</string>
+
+    <string name="status_ready">READY</string>
+    <string name="status_focus_on">FOCUS ON</string>
+    <string name="status_strict_on">STRICT ON</string>
+
+    <string name="mode_timer">Timer</string>
+    <string name="mode_pomodoro">Pomodoro</string>
+    <string name="mode_stopwatch">Stopwatch</string>
+
+    <string name="preset_15m">15m</string>
+    <string name="preset_25m">25m</string>
+    <string name="preset_45m">45m</string>
+    <string name="preset_60m">60m</string>
+
+    <string name="default_clock_display">25:00</string>
+    <string name="pomodoro_focus_round">Focus Round (25m)</string>
+    <string name="pomodoro_break_round">Break Round (5m)</string>
+
+    <string name="strict_mode_label">Strict Mode</string>
+    <string name="strict_locks_title">Active Locks in Strict Mode</string>
+    <string name="lock_row_1">1. App &amp; Shorts / Reels Blocker</string>
+    <string name="lock_row_2">2. Notifications &amp; Pop-ups OFF</string>
+    <string name="lock_row_3">3. Incoming Calls Blocked</string>
+    <string name="lock_row_4">4. Quick Settings Panel Lock</string>
+    <string name="lock_row_5">5. Uninstall &amp; Force-Stop Guard</string>
+
+    <string name="lock_status_off">OFF</string>
+    <string name="lock_status_ready_v2">READY (v2)</string>
+
+    <string name="btn_start_focus">START FOCUS</string>
+    <string name="btn_stop_focus">STOP FOCUS</string>
+    <string name="btn_strict_locked">STRICT MODE ACTIVE</string>
+    <string name="strict_escape_hint">Test escape: hold "Vajra" title for 3s to end Strict Mode</string>
+
+    <string name="escape_dialog_title">End Strict Mode Session?</string>
+    <string name="escape_dialog_message">Step 1 safe test escape triggered. Do you want to stop the active Strict Mode session?</string>
+    <string name="escape_dialog_keep">Keep Focusing</string>
+    <string name="escape_dialog_end">End Session</string>
+
+    <string name="notification_permission_required">Notification permission is required to run the background focus timer.</string>
+    <string name="toast_timer_complete">Focus session complete.</string>
+    <string name="toast_pomodoro_round_complete">Pomodoro round complete.</string>
+    <string name="toast_strict_session_ended">Strict Mode session ended.</string>
+
+    <string name="channel_ongoing_name">Focus Timer</string>
+    <string name="channel_ongoing_desc">Shows remaining time during an active focus session</string>
+    <string name="channel_alert_name">Session Alerts</string>
+    <string name="channel_alert_desc">Notifies when a Timer or Pomodoro round finishes</string>
+
+    <string name="notif_remaining_format">Remaining: %1$s</string>
+    <string name="notif_elapsed_format">Elapsed: %1$s</string>
+    <string name="notif_timer_done_title">Focus Session Complete</string>
+    <string name="notif_timer_done_body">Your countdown timer has finished.</string>
+    <string name="notif_pomodoro_focus_done_title">Focus Round Complete</string>
+    <string name="notif_pomodoro_focus_done_body">Time for a 5-minute Break Round.</string>
+    <string name="notif_pomodoro_break_done_title">Break Round Complete</string>
+    <string name="notif_pomodoro_break_done_body">Ready for your next 25-minute Focus Round.</string>
+</resources>
