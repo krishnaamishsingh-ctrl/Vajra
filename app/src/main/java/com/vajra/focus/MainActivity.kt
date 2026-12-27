@@ -265,7 +265,7 @@ class MainActivity : AppCompatActivity() {
         binding.switchStrictMode.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingStrictSwitch) return@setOnCheckedChangeListener
             if (isAnySessionRunning()) {
-                renderStrictModeChecklist()
+                renderUi()
                 return@setOnCheckedChangeListener
             }
             if (isChecked && prefs.mode == FocusMode.STOPWATCH) {
@@ -281,8 +281,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnCheckedChangeListener
             }
             prefs.strictModeEnabled = isChecked
-            renderStrictModeChecklist()
-            renderActionButton()
+            renderUi()
         }
 
         binding.btnMainAction.setOnClickListener {
