@@ -58,4 +58,8 @@
     <string name="notif_pomodoro_focus_done_body">Time for a 5-minute Break Round.</string>
     <string name="notif_pomodoro_break_done_title">Break Round Complete</string>
     <string name="notif_pomodoro_break_done_body">Ready for your next 25-minute Focus Round.</string>
+        <string name="vajra_accessibility_desc">Blocks distracting apps, Shorts and Reels, external browsers, Quick Settings panel, and Settings bypass during Vajra Strict Mode.</string>
+    <string name="vajra_device_admin_desc">Protects Vajra from accidental uninstall while Strict Mode is active.</string>
+    <string name="vajra_notif_listener_label">Vajra Notification Shield</string>
+    
 </resources>
