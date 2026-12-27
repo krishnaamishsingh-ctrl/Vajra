@@ -19,11 +19,13 @@ import com.vajra.focus.R
 import com.vajra.focus.data.FocusMode
 import com.vajra.focus.data.FocusPreferences
 import com.vajra.focus.data.PomodoroRound
+import com.vajra.focus.data.StrictLockStore
 import java.util.Locale
 
 class FocusTimerService : Service() {
 
     private lateinit var prefs: FocusPreferences
+    private lateinit var store: StrictLockStore
     private lateinit var notificationManager: NotificationManager
     private val handler = Handler(Looper.getMainLooper())
 
@@ -36,6 +38,7 @@ class FocusTimerService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = FocusPreferences(this)
+        store = StrictLockStore(this)
         notificationManager = getSystemService(NotificationManager::class.java)
         ensureNotificationChannels()
     }
@@ -44,22 +47,52 @@ class FocusTimerService : Service() {
         when (intent?.action) {
             ACTION_START -> handleStart()
             ACTION_STOP -> handleStop()
-            else -> {
-                if (prefs.isRunning) {
-                    startForegroundCompat(buildOngoingNotification(getCurrentClockText()))
-                    scheduleNextTick(0L)
-                } else {
-                    stopSelf()
-                }
-            }
+            else -> handleRestoreOrStop()
         }
         return START_STICKY
     }
 
     private fun handleStart() {
-        if (!prefs.isRunning) {
-            prefs.startSession()
+        val strictEnforced = store.isStrictCurrentlyEnforced()
+
+        if (!strictEnforced && store.isStrictActive) {
+            completeSession()
+            return
         }
+
+        if (strictEnforced) {
+            store.isNormalFocusActive = false
+            if (store.blockNotifications) {
+                VajraNotificationListener.clearActiveNow()
+            }
+        } else {
+            if (!prefs.isRunning) {
+                prefs.startSession()
+            }
+            if (prefs.isStrictSessionActive) {
+                val remainingMs = prefs.getRemainingMs(SystemClock.elapsedRealtime())
+                if (prefs.mode != FocusMode.STOPWATCH && remainingMs > 0L) {
+                    store.activateStrictMode(remainingMs)
+                    if (store.blockNotifications) {
+                        VajraNotificationListener.clearActiveNow()
+                    }
+                } else if (prefs.mode != FocusMode.STOPWATCH) {
+                    completeSession()
+                    return
+                } else {
+                    // Safety guard: never allow infinite Strict Mode in Stopwatch mode.
+                    store.clearStrictMode()
+                    store.isNormalFocusActive = true
+                }
+            } else {
+                store.clearStrictMode()
+                store.isNormalFocusActive = true
+                if (store.blockNotifications) {
+                    VajraNotificationListener.clearActiveNow()
+                }
+            }
+        }
+
         startForegroundCompat(buildOngoingNotification(getCurrentClockText()))
         handler.removeCallbacks(tickRunnable)
         broadcastTick()
@@ -67,21 +100,87 @@ class FocusTimerService : Service() {
     }
 
     private fun handleStop() {
+        if (store.isStrictCurrentlyEnforced()) {
+            // Strict Mode cannot be cancelled before timer completion.
+            broadcastTick()
+            return
+        }
         handler.removeCallbacks(tickRunnable)
+        store.clearStrictMode()
+        store.isNormalFocusActive = false
         prefs.stopSession()
         broadcastTick()
         stopForegroundAndSelf()
     }
 
+    private fun handleRestoreOrStop() {
+        when {
+            store.isStrictCurrentlyEnforced() -> {
+                store.isNormalFocusActive = false
+                if (store.blockNotifications) {
+                    VajraNotificationListener.clearActiveNow()
+                }
+                startForegroundCompat(buildOngoingNotification(getCurrentClockText()))
+                broadcastTick()
+                scheduleNextTick(computeDelayToNextTick())
+            }
+            prefs.isRunning && !prefs.isStrictSessionActive -> {
+                store.isNormalFocusActive = true
+                startForegroundCompat(buildOngoingNotification(getCurrentClockText()))
+                broadcastTick()
+                scheduleNextTick(computeDelayToNextTick())
+            }
+            prefs.isRunning && prefs.isStrictSessionActive -> {
+                completeSession()
+            }
+            else -> {
+                store.isNormalFocusActive = false
+                stopSelf()
+            }
+        }
+    }
+
     private fun onTick() {
+        val wasStrict = store.isStrictActive
+        val strictEnforced = store.isStrictCurrentlyEnforced()
+
+        if (wasStrict) {
+            if (!strictEnforced) {
+                completeSession()
+                return
+            }
+            val remainingMs = store.getRemainingMillis()
+            if (remainingMs <= 0L) {
+                completeSession()
+                return
+            }
+            val displaySeconds = (remainingMs + 999L) / 1000L
+            notificationManager.notify(
+                ONGOING_NOTIFICATION_ID,
+                buildOngoingNotification(formatClockSeconds(displaySeconds))
+            )
+            broadcastTick()
+            val msIntoSecond = remainingMs % 1000L
+            val delay = if (msIntoSecond == 0L) 1000L else msIntoSecond
+            scheduleNextTick(delay.coerceIn(50L, 1000L))
+            return
+        }
+
         if (!prefs.isRunning) {
+            store.isNormalFocusActive = false
             broadcastTick()
             stopForegroundAndSelf()
             return
         }
 
+        if (prefs.isStrictSessionActive && prefs.mode != FocusMode.STOPWATCH) {
+            completeSession()
+            return
+        }
+
         val now = SystemClock.elapsedRealtime()
         if (now < prefs.startElapsedRealtimeMs) {
+            store.isNormalFocusActive = false
             prefs.stopSession()
             broadcastTick()
             stopForegroundAndSelf()
@@ -102,15 +201,7 @@ class FocusTimerService : Service() {
 
         val remainingMs = prefs.getRemainingMs(now)
         if (remainingMs <= 0L) {
-            val completedMode = prefs.mode
-            val completedRound = prefs.pomodoroRound
-            prefs.stopSession()
-            if (completedMode == FocusMode.POMODORO) {
-                prefs.togglePomodoroRound()
-            }
-            showCompletionNotification(completedMode, completedRound)
-            broadcastCompleted(completedMode, completedRound)
-            stopForegroundAndSelf()
+            completeSession()
             return
         }
 
@@ -126,7 +217,30 @@ class FocusTimerService : Service() {
         scheduleNextTick(delay.coerceIn(50L, 1000L))
     }
 
+    private fun completeSession() {
+        handler.removeCallbacks(tickRunnable)
+        val completedMode = if (prefs.mode == FocusMode.STOPWATCH) FocusMode.TIMER else prefs.mode
+        val completedRound = prefs.pomodoroRound
+
+        store.clearStrictMode()
+        store.isNormalFocusActive = false
+        prefs.stopSession()
+
+        if (completedMode == FocusMode.POMODORO) {
+            prefs.togglePomodoroRound()
+        }
+
+        showCompletionNotification(completedMode, completedRound)
+        broadcastCompleted(completedMode, completedRound)
+        stopForegroundAndSelf()
+    }
+
     private fun computeDelayToNextTick(): Long {
+        if (store.isStrictCurrentlyEnforced()) {
+            val remainingMs = store.getRemainingMillis()
+            val msIntoSecond = remainingMs % 1000L
+            return (if (msIntoSecond == 0L) 1000L else msIntoSecond).coerceIn(50L, 1000L)
+        }
         val now = SystemClock.elapsedRealtime()
         return if (prefs.mode == FocusMode.STOPWATCH) {
             val elapsedMs = prefs.getStopwatchElapsedMs(now)
@@ -144,6 +258,10 @@ class FocusTimerService : Service() {
     }
 
     private fun getCurrentClockText(): String {
+        if (store.isStrictCurrentlyEnforced()) {
+            val remainingMs = store.getRemainingMillis()
+            return formatClockSeconds((remainingMs + 999L) / 1000L)
+        }
         val now = SystemClock.elapsedRealtime()
         return if (prefs.mode == FocusMode.STOPWATCH) {
             formatClockSeconds(prefs.getStopwatchElapsedMs(now) / 1000L)
@@ -172,18 +290,20 @@ class FocusTimerService : Service() {
     }
 
     private fun buildOngoingNotification(clockText: String): Notification {
-        val modeLabel = when (prefs.mode) {
-            FocusMode.TIMER -> getString(R.string.mode_timer)
-            FocusMode.POMODORO -> "${getString(R.string.mode_pomodoro)} (${prefs.pomodoroRound.label})"
-            FocusMode.STOPWATCH -> getString(R.string.mode_stopwatch)
+        val isStrict = store.isStrictCurrentlyEnforced()
+        val modeLabel = when {
+            isStrict && prefs.mode == FocusMode.STOPWATCH -> getString(R.string.mode_timer)
+            prefs.mode == FocusMode.TIMER -> getString(R.string.mode_timer)
+            prefs.mode == FocusMode.POMODORO -> "${getString(R.string.mode_pomodoro)} (${prefs.pomodoroRound.label})"
+            else -> getString(R.string.mode_stopwatch)
         }
-        val statusPrefix = if (prefs.isStrictSessionActive) {
+        val statusPrefix = if (isStrict) {
             getString(R.string.status_strict_on)
         } else {
             getString(R.string.status_focus_on)
         }
 
-        val timeDescription = if (prefs.mode == FocusMode.STOPWATCH) {
+        val timeDescription = if (prefs.mode == FocusMode.STOPWATCH && !isStrict) {
             getString(R.string.notif_elapsed_format, clockText)
         } else {
             getString(R.string.notif_remaining_format, clockText)
