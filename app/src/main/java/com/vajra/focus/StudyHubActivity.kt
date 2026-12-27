@@ -441,7 +441,7 @@ class StudyHubActivity : AppCompatActivity() {
             setHintTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
             setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
             textSize = 13f
-            singleLine = true
+            issingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             background = roundedShape(COLOR_ELEVATED, 10, COLOR_BORDER, 1)
             setPadding(dp(12), dp(10), dp(12), dp(10))
