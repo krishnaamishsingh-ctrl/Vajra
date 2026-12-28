@@ -527,4 +527,246 @@ class StudyPlayerActivity : AppCompatActivity() {
                     if (!s) {
                         s = document.createElement('style');
                         s.id = id;
-                        (document.head || document.documentElement
+                                                (document.head || document.documentElement).appendChild(s);
+                    }
+                    s.textContent = '$extraRules';
+                } catch (e) {}
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun scheduleOwnerCheck(resetAttempts: Boolean) {
+        if (resetAttempts) ownerCheckAttempts = 0
+        mainHandler.removeCallbacks(ownerCheckRunnable)
+        mainHandler.postDelayed(ownerCheckRunnable, OWNER_CHECK_DELAY_MS)
+    }
+
+    private fun cancelOwnerCheck() {
+        mainHandler.removeCallbacks(ownerCheckRunnable)
+        ownerCheckAttempts = 0
+    }
+
+    private fun runChannelOwnerCheck() {
+        val allowedJson = JSONArray(store.getAllowedChannels().toList()).toString()
+        val js = """
+            (function() {
+                try {
+                    var allowed = $allowedJson;
+                    var lowerPath = (location.pathname || '').toLowerCase();
+                    if (lowerPath.indexOf('/watch') !== 0 && lowerPath.indexOf('/shorts/') !== 0) {
+                        return;
+                    }
+                    var selectors = [
+                        'ytm-slim-owner-renderer a[href]',
+                        'ytm-video-owner-renderer a[href]',
+                        'a.slim-owner-icon-and-title[href]',
+                        'ytd-video-owner-renderer a[href]',
+                        'ytm-reel-video-renderer[is-active] a[href]',
+                        'ytm-reel-player-header-renderer a[href]'
+                    ];
+                    var found = [];
+                    for (var i = 0; i < selectors.length; i++) {
+                        var nodes = document.querySelectorAll(selectors[i]);
+                        for (var j = 0; j < nodes.length; j++) {
+                            var href = nodes[j].getAttribute('href') || '';
+                            href = href.split('?')[0].split('#')[0].replace(/\/+$/, '');
+                            if (href.indexOf('http') === 0) {
+                                var idx = href.toLowerCase().indexOf('youtube.com/');
+                                if (idx >= 0) href = '/' + href.substring(idx + 12);
+                            }
+                            var lowerHref = href.toLowerCase();
+                            if (lowerHref.indexOf('/@') === 0 || lowerHref.indexOf('/channel/') === 0 || lowerHref.indexOf('/c/') === 0) {
+                                var norm = lowerHref.substring(1);
+                                var parts = norm.split('/');
+                                if (parts[0].charAt(0) === '@') {
+                                    norm = parts[0];
+                                } else if (parts.length >= 2) {
+                                    norm = parts[0] + '/' + parts[1];
+                                }
+                                if (found.indexOf(norm) === -1) found.push(norm);
+                            }
+                        }
+                    }
+                    if (found.length === 0) {
+                        window.$BRIDGE_NAME.onOwnerCheckResult(location.href, 'PENDING');
+                        return;
+                    }
+                    var ok = false;
+                    for (var a = 0; a < allowed.length; a++) {
+                        var target = String(allowed[a]).toLowerCase();
+                        for (var f = 0; f < found.length; f++) {
+                            if (found[f] === target) { ok = true; break; }
+                        }
+                        if (ok) break;
+                    }
+                    window.$BRIDGE_NAME.onOwnerCheckResult(location.href, ok ? 'ALLOWED' : 'BLOCKED');
+                } catch (e) {}
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(js, null)
+    }
+
+    private inner class OwnerCheckBridge {
+        @JavascriptInterface
+        fun onOwnerCheckResult(checkedUrl: String, status: String) {
+            mainHandler.post {
+                if (isDestroyed || mode != MODE_CHANNEL) return@post
+                val current = webView.url.orEmpty()
+                if (checkedUrl != current) return@post
+
+                when (status) {
+                    "BLOCKED" -> {
+                        cancelOwnerCheck()
+                        redirectToInitial("Yeh video saved study channel ka nahi hai")
+                    }
+                    "PENDING" -> {
+                        if (ownerCheckAttempts < MAX_OWNER_CHECK_ATTEMPTS) {
+                            ownerCheckAttempts++
+                            scheduleOwnerCheck(resetAttempts = false)
+                        }
+                    }
+                    else -> cancelOwnerCheck()
+                }
+            }
+        }
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    customView != null -> exitFullscreenIfActive()
+                    webView.canGoBack() -> webView.goBack()
+                    else -> finish()
+                }
+            }
+        })
+    }
+
+    private fun exitFullscreenIfActive() {
+        val view = customView ?: return
+        fullscreenContainer.removeView(view)
+        fullscreenContainer.visibility = View.GONE
+        headerBar.visibility = View.VISIBLE
+        customView = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        setSystemBarsHidden(false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setSystemBarsHidden(hidden: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val controller = window.insetsController ?: return
+            if (hidden) {
+                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                controller.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            }
+        } else {
+            window.decorView.systemUiVisibility = if (hidden) {
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            } else {
+                View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        }
+    }
+
+    private fun makeHeaderButton(label: String, onClick: () -> Unit): TextView {
+        val shape = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.parseColor(COLOR_ELEVATED))
+            setStroke(dp(1), Color.parseColor(COLOR_BORDER))
+        }
+        val ripple = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
+            shape,
+            shape
+        )
+        return TextView(this).apply {
+            text = label
+            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = ripple
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun showToast(message: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastToastMs < TOAST_COOLDOWN_MS) return
+        lastToastMs = now
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.onResume()
+        }
+    }
+
+    override fun onPause() {
+        if (::webView.isInitialized) {
+            webView.onPause()
+        }
+        cancelOwnerCheck()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        cancelOwnerCheck()
+        exitFullscreenIfActive()
+        if (::webView.isInitialized) {
+            webView.stopLoading()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_MODE = "extra_mode"
+        const val EXTRA_VALUE = "extra_value"
+
+        const val MODE_CHANNEL = "channel"
+        const val MODE_VIDEO = "video"
+        const val MODE_WEBSITE = "website"
+
+        private const val BRIDGE_NAME = "VajraBridge"
+        private const val OWNER_CHECK_DELAY_MS = 1400L
+        private const val MAX_OWNER_CHECK_ATTEMPTS = 4
+        private const val REDIRECT_COOLDOWN_MS = 900L
+        private const val TOAST_COOLDOWN_MS = 1800L
+
+        private val LOGIN_HOSTS_WHEN_NOT_STRICT = setOf(
+            "accounts.google.com",
+            "accounts.youtube.com"
+        )
+
+        private const val COLOR_BG = "#0B0F19"
+        private const val COLOR_SURFACE = "#131A2B"
+        private const val COLOR_ELEVATED = "#1C253B"
+        private const val COLOR_BORDER = "#2A3654"
+        private const val COLOR_PRIMARY = "#38BDF8"
+        private const val COLOR_TEXT_PRIMARY = "#E2E8F0"
+    }
+}
+
