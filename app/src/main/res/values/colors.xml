@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_primary">#0B0F17</color>
-    <color name="surface_card">#141B29</color>
-    <color name="surface_elevated">#1C2538</color>
-    <color name="border_subtle">#243047</color>
+    <color name="bg_primary">#050B14</color>
+    <color name="bg_polar_deep">#071A22</color>
+    <color name="surface_card">#0C1B28</color>
+    <color name="surface_glass">#B3091B29</color>
+    <color name="surface_elevated">#112736</color>
+    <color name="border_subtle">#1F4A59</color>
+    <color name="border_aurora">#4D2DD4BF</color>
 
-    <color name="accent_primary">#38BDF8</color>
-    <color name="accent_primary_dim">#2638BDF8</color>
+    <color name="accent_primary">#2DD4BF</color>
+    <color name="accent_primary_dim">#262DD4BF</color>
+    <color name="accent_aurora_emerald">#10B981</color>
+    <color name="accent_aurora_mint">#6EE7B7</color>
+    <color name="accent_aurora_cyan">#22D3EE</color>
 
     <color name="accent_strict">#EF4444</color>
     <color name="accent_strict_dim">#26EF4444</color>
@@ -14,7 +20,7 @@
     <color name="accent_amber">#F59E0B</color>
     <color name="accent_amber_dim">#26F59E0B</color>
 
-    <color name="text_primary">#F8FAFC</color>
-    <color name="text_secondary">#94A3B8</color>
-    <color name="text_muted">#64748B</color>
+    <color name="text_primary">#F0FDFA</color>
+    <color name="text_secondary">#99B8C2</color>
+    <color name="text_muted">#5F7D8A</color>
 </resources>
