@@ -386,7 +386,17 @@ class VajraNotificationListener : NotificationListenerService() {
 
         fun setAutoReplyMessage(context: Context, message: String) {
             val cleaned = message.trim().ifEmpty { DEFAULT_AUTO_REPLY }
-            ProfileStore(context).whatsappAutoReply = cleaned
+                        val profileStore = ProfileStore(context)
+            profileStore.updateEditableDetails(
+                targetMinutes = profileStore.dailyTargetMinutes,
+                youtubeMinutes = profileStore.estYoutubeMinutes,
+                instagramMinutes = profileStore.estInstagramMinutes,
+                autoReply = cleaned,
+                hinglish = profileStore.isHinglish,
+                autoBreak = profileStore.autoBreakEnabled
+            )
+            
+            
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(PREF_KEY_AUTO_REPLY, cleaned)
