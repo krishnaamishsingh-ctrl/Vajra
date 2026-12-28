@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
@@ -25,7 +26,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -44,6 +47,7 @@ import com.vajra.focus.service.FocusTimerService
 import com.vajra.focus.service.VajraCallScreeningService
 import com.vajra.focus.service.VajraDeviceAdminReceiver
 import com.vajra.focus.service.VajraNotificationListener
+import com.vajra.focus.ui.AuroraSkyView
 
 class MainActivity : AppCompatActivity() {
 
@@ -51,8 +55,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: FocusPreferences
     private lateinit var store: StrictLockStore
 
+    private lateinit var auroraView: AuroraSkyView
     private lateinit var btnStudyHub: TextView
     private lateinit var btnPermissions: TextView
+    private lateinit var btnFocusDesk: TextView
+    private lateinit var btnScreenTime: TextView
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var isReceiverRegistered = false
@@ -109,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.parseColor(COLOR_BG)
         window.navigationBarColor = Color.parseColor(COLOR_BG)
 
-        setContentView(wrapWithV2TopBar(binding.root))
+        setContentView(wrapWithAuroraAndTopBar(binding.root))
         setupListeners()
         setupBackNavigation()
         renderUi()
@@ -164,17 +171,36 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun wrapWithV2TopBar(mainRoot: View): View {
-        val wrapper = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+    private fun wrapWithAuroraAndTopBar(mainRoot: View): View {
+        clearSolidRootBackground(mainRoot)
+
+        val rootFrame = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor(COLOR_BG))
         }
 
+        auroraView = AuroraSkyView(this)
+        rootFrame.addView(
+            auroraView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+
         val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor(COLOR_SURFACE_GLASS))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor(COLOR_SURFACE))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
 
         btnStudyHub = createTopBarButton("Study Hub") {
@@ -184,13 +210,49 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, PermissionsSetupActivity::class.java))
         }
 
-        topBar.addView(
+        row1.addView(
             btnStudyHub,
             LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(8) }
         )
-        topBar.addView(
+        row1.addView(
             btnPermissions,
             LinearLayout.LayoutParams(0, dp(38), 1f)
+        )
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        btnFocusDesk = createTopBarButton("Focus Desk") {
+            startActivity(Intent(this, FocusDeskActivity::class.java))
+        }
+        btnScreenTime = createTopBarButton("Screen Time") {
+            startActivity(Intent(this, ScreenTimeActivity::class.java))
+        }
+
+        row2.addView(
+            btnFocusDesk,
+            LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(8) }
+        )
+        row2.addView(
+            btnScreenTime,
+            LinearLayout.LayoutParams(0, dp(36), 1f)
+        )
+
+        topBar.addView(
+            row1,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        topBar.addView(
+            row2,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
         )
 
         wrapper.addView(
@@ -202,7 +264,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val divider = View(this).apply {
-            setBackgroundColor(Color.parseColor(COLOR_BORDER))
+            setBackgroundColor(Color.parseColor(COLOR_BORDER_AURORA))
         }
         wrapper.addView(
             divider,
@@ -218,7 +280,30 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        return wrapper
+        rootFrame.addView(
+            wrapper,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        return rootFrame
+    }
+
+    private fun clearSolidRootBackground(root: View) {
+        val bgColor = getColor(R.color.bg_primary)
+        val rootBg = root.background
+        if (rootBg is ColorDrawable && rootBg.color == bgColor) {
+            root.background = null
+        }
+        if (root is ScrollView && root.childCount > 0) {
+            val child = root.getChildAt(0)
+            val childBg = child.background
+            if (childBg is ColorDrawable && childBg.color == bgColor) {
+                child.background = null
+            }
+        }
     }
 
     private fun createTopBarButton(label: String, onClick: () -> Unit): TextView {
@@ -246,13 +331,12 @@ class MainActivity : AppCompatActivity() {
             setStroke(dp(1), Color.parseColor(strokeHex))
         }
         button.background = RippleDrawable(
-            ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
+            ColorStateList.valueOf(Color.parseColor("#332DD4BF")),
             shape,
             shape
         )
         button.setTextColor(Color.parseColor(textHex))
     }
-
     @SuppressLint("ClickableViewAccessibility")
     private fun setupListeners() {
         binding.btnModeTimer.setOnClickListener {
@@ -369,6 +453,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
     private fun startStrictHold(view: View) {
         cancelStrictHold(resetLabel = false)
         isHoldingStrictExit = true
@@ -571,7 +656,6 @@ class MainActivity : AppCompatActivity() {
         }
         emergencyPinDialog = null
     }
-
     private fun stopSessionAfterStrictUnlock() {
         store.clearStrictMode()
         store.isNormalFocusActive = false
@@ -593,7 +677,7 @@ class MainActivity : AppCompatActivity() {
                 if (store.isStrictCurrentlyEnforced()) {
                     Toast.makeText(
                         this@MainActivity,
-                        "Strict Mode active — Study Hub kholo ya button 5s hold karo",
+                        "Strict Mode active — Study Hub ya Focus Desk kholo, ya 5s hold karo",
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
@@ -721,6 +805,7 @@ class MainActivity : AppCompatActivity() {
             // Ignore transient start restriction.
         }
     }
+
     private fun syncExpiredState(): Boolean {
         val isStrictRunning = store.isStrictCurrentlyEnforced()
         if (!isStrictRunning && prefs.isRunning && prefs.isStrictSessionActive) {
@@ -766,6 +851,31 @@ class MainActivity : AppCompatActivity() {
             strokeHex = COLOR_PRIMARY
         )
 
+        styleTopBarButton(
+            button = btnFocusDesk,
+            fillHex = COLOR_CYAN_DIM,
+            textHex = COLOR_CYAN,
+            strokeHex = COLOR_CYAN
+        )
+
+        val usageOn = ScreenTimeActivity.isUsageAccessGranted(this)
+        btnScreenTime.text = if (usageOn) "Screen Time" else "Screen Time (!)"
+        if (usageOn) {
+            styleTopBarButton(
+                button = btnScreenTime,
+                fillHex = COLOR_OK_DIM,
+                textHex = COLOR_OK,
+                strokeHex = COLOR_OK
+            )
+        } else {
+            styleTopBarButton(
+                button = btnScreenTime,
+                fillHex = COLOR_WARN_DIM,
+                textHex = COLOR_WARN,
+                strokeHex = COLOR_WARN
+            )
+        }
+
         val accOn = PermissionsSetupActivity.isAccessibilityEnabled(this)
         val notifOn = VajraNotificationListener.isPermissionGranted(this)
         val adminOn = VajraDeviceAdminReceiver.isAdminActive(this)
@@ -810,7 +920,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
     private fun renderStatusBadge(isStrictRunning: Boolean, isNormalRunning: Boolean) {
         val badge = binding.tvStatusBadge
         when {
@@ -1007,7 +1116,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 button.backgroundTintList = ColorStateList.valueOf(getColor(R.color.accent_strict_dim))
                 button.setTextColor(getColor(R.color.accent_strict))
-                binding.tvStrictEscapeHint.text = "Study Hub khol sakte ho • Exit: 5s hold + PIN"
+                binding.tvStrictEscapeHint.text = "Study Hub & Desk open • Exit: 5s hold + PIN"
                 binding.tvStrictEscapeHint.visibility = View.VISIBLE
             }
             isNormalRunning -> {
@@ -1066,18 +1175,21 @@ class MainActivity : AppCompatActivity() {
         private const val HOLD_TICK_INTERVAL_MS = 100L
         private const val STRICT_EXIT_BUTTON_LABEL = "Hold 5s: Emergency Exit"
 
-        private const val COLOR_BG = "#0B0F19"
-        private const val COLOR_SURFACE = "#131A2B"
-        private const val COLOR_ELEVATED = "#1C253B"
-        private const val COLOR_BORDER = "#2A3654"
-        private const val COLOR_PRIMARY = "#38BDF8"
-        private const val COLOR_PRIMARY_DIM = "#16324A"
-        private const val COLOR_OK = "#22C55E"
-        private const val COLOR_OK_DIM = "#113322"
+        private const val COLOR_BG = "#050B14"
+        private const val COLOR_SURFACE_GLASS = "#B3091B29"
+        private const val COLOR_ELEVATED = "#112736"
+        private const val COLOR_BORDER = "#1F4A59"
+        private const val COLOR_BORDER_AURORA = "#4D2DD4BF"
+        private const val COLOR_PRIMARY = "#2DD4BF"
+        private const val COLOR_PRIMARY_DIM = "#262DD4BF"
+        private const val COLOR_CYAN = "#22D3EE"
+        private const val COLOR_CYAN_DIM = "#2622D3EE"
+        private const val COLOR_OK = "#10B981"
+        private const val COLOR_OK_DIM = "#2610B981"
         private const val COLOR_WARN = "#F59E0B"
-        private const val COLOR_WARN_DIM = "#3A280B"
+        private const val COLOR_WARN_DIM = "#26F59E0B"
         private const val COLOR_STRICT = "#EF4444"
-        private const val COLOR_TEXT_PRIMARY = "#E2E8F0"
-        private const val COLOR_TEXT_SECONDARY = "#94A3B8"
+        private const val COLOR_TEXT_PRIMARY = "#F0FDFA"
+        private const val COLOR_TEXT_SECONDARY = "#99B8C2"
     }
 }
