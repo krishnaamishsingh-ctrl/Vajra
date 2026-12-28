@@ -27,6 +27,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.vajra.focus.data.StrictLockStore
 import com.vajra.focus.service.VajraAccessibilityService
@@ -43,11 +44,15 @@ class PermissionsSetupActivity : AppCompatActivity() {
 
     private lateinit var store: StrictLockStore
     private lateinit var lockBanner: TextView
+    private lateinit var summaryCard: LinearLayout
+    private lateinit var summaryTitle: TextView
+    private lateinit var summaryDetail: TextView
 
     private lateinit var accessibilityRow: PermissionRowRefs
     private lateinit var notifAccessRow: PermissionRowRefs
     private lateinit var deviceAdminRow: PermissionRowRefs
     private lateinit var callRoleRow: PermissionRowRefs
+    private lateinit var contactsRow: PermissionRowRefs
     private lateinit var postNotifRow: PermissionRowRefs
     private lateinit var batteryRow: PermissionRowRefs
 
@@ -58,6 +63,13 @@ class PermissionsSetupActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         toast(if (granted) "Notification permission ON" else "Notification permission denied")
+        renderAll()
+    }
+
+    private val contactsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        toast(if (granted) "Contacts permission ON" else "Contacts permission denied")
         renderAll()
     }
 
@@ -132,6 +144,25 @@ class PermissionsSetupActivity : AppCompatActivity() {
             marginTopParams(10)
         )
 
+        // A-to-Z Shields summary card
+        summaryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedShape(COLOR_SURFACE, 12, COLOR_BORDER, 1)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        summaryTitle = TextView(this).apply {
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+        }
+        summaryDetail = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+        }
+        summaryCard.addView(summaryTitle)
+        summaryCard.addView(summaryDetail, marginTopParams(4))
+        root.addView(summaryCard, marginTopParams(12))
+
         // Strict lock banner
         lockBanner = TextView(this).apply {
             text = "Strict Mode ON hai — ab permissions ya shields change nahi honge."
@@ -161,7 +192,7 @@ class PermissionsSetupActivity : AppCompatActivity() {
         // 2. Notification Shield + toggle
         val (notifCard, notifRefs) = buildPermissionCard(
             title = "2. Notification Access",
-            desc = "Strict Mode mein distracting notifications aur pop-ups hatata hai (alarm & Vajra timer safe rahenge).",
+            desc = "Strict Mode mein distracting notifications, pop-ups hatata hai aur WhatsApp call decline/auto-reply handle karta hai.",
             buttonText = "Allow Access"
         ) {
             if (guardNotStrict()) {
@@ -210,7 +241,7 @@ class PermissionsSetupActivity : AppCompatActivity() {
         // 4. Call Screening + toggle
         val (callCard, callRefs) = buildPermissionCard(
             title = "4. Incoming Call Blocker (Optional)",
-            desc = "Sirf neeche wala toggle ON rakhne par Strict Mode mein incoming calls reject hongi (call log save rahega).",
+            desc = "Toggle ON rakhne par Strict Mode mein SIM aur video calls reject hongi (sirf 112, 100, 108 allow; call log save rahega).",
             buttonText = "Set Role"
         ) {
             if (!guardNotStrict()) return@buildPermissionCard
@@ -224,9 +255,13 @@ class PermissionsSetupActivity : AppCompatActivity() {
             }
             val roleManager = getSystemService(RoleManager::class.java)
             if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
-                callRoleLauncher.launch(
-                    roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
-                )
+                try {
+                    callRoleLauncher.launch(
+                        roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
+                    )
+                } catch (_: Exception) {
+                    toast("Call Screening screen open nahi hui")
+                }
             } else {
                 toast("Is device par Call Screening role available nahi hai")
             }
@@ -239,24 +274,50 @@ class PermissionsSetupActivity : AppCompatActivity() {
         )
         root.addView(callCard, marginTopParams(12))
 
-        // 5. Foreground Timer Notifications
+        // 5. Contacts Access (Call Screening helper)
+        val (contactsCard, contactsRefs) = buildPermissionCard(
+            title = "5. Contacts Access (Call Blocker Helper)",
+            desc = "Android 10+ par saved contacts ki SIM/video calls reject karne ke liye zaroori hai. Vajra contacts save ya share nahi karta.",
+            buttonText = "Allow Contacts"
+        ) {
+            if (!guardNotStrict()) return@buildPermissionCard
+            if (isContactsGranted(this)) {
+                toast("Contacts permission pehle se allowed hai")
+                return@buildPermissionCard
+            }
+            requestRuntimePermissionOrSettings(
+                permission = Manifest.permission.READ_CONTACTS,
+                askedKey = KEY_ASKED_CONTACTS,
+                launcher = contactsLauncher,
+                settingsHint = "App Info → Permissions → Contacts → Allow karo"
+            )
+        }
+        contactsRow = contactsRefs
+        root.addView(contactsCard, marginTopParams(12))
+
+        // 6. Foreground Timer Notifications
         val (postCard, postRefs) = buildPermissionCard(
-            title = "5. Timer Notifications",
+            title = "6. Timer Notifications",
             desc = "Running timer aur session complete alerts dikhane ke liye zaroori hai.",
             buttonText = "Allow"
         ) {
             if (isPostNotificationsGranted(this)) {
                 toast("Timer notifications pehle se allowed hain")
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                postNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                requestRuntimePermissionOrSettings(
+                    permission = Manifest.permission.POST_NOTIFICATIONS,
+                    askedKey = KEY_ASKED_POST_NOTIF,
+                    launcher = postNotifLauncher,
+                    settingsHint = "App Info → Notifications → Allow karo"
+                )
             }
         }
         postNotifRow = postRefs
         root.addView(postCard, marginTopParams(12))
 
-        // 6. Battery Optimization & Vivo background tip
+        // 7. Battery Optimization & Vivo background tip
         val (batCard, batRefs) = buildPermissionCard(
-            title = "6. Battery Optimization (Vivo ke liye zaroori)",
+            title = "7. Battery Optimization (Vivo ke liye zaroori)",
             desc = "Unrestricted rakhne se background mein timer aur blocker service jaldi kill nahi hoti.",
             buttonText = "Unrestrict"
         ) {
@@ -275,10 +336,7 @@ class PermissionsSetupActivity : AppCompatActivity() {
             strokeHex = COLOR_BORDER
         ) {
             if (guardNotStrict()) {
-                val appInfoIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-                openIntentSafely(appInfoIntent)
+                openAppInfoSettings()
             }
         }
         batCard.addView(
@@ -311,9 +369,29 @@ class PermissionsSetupActivity : AppCompatActivity() {
         val isLocked = store.isStrictCurrentlyEnforced()
         lockBanner.visibility = if (isLocked) View.VISIBLE else View.GONE
 
+        val accOn = isAccessibilityEnabled(this)
+        val notifOn = VajraNotificationListener.isPermissionGranted(this)
+        val adminOn = VajraDeviceAdminReceiver.isAdminActive(this)
+        val callSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val callRoleOn = callSupported && VajraCallScreeningService.isCallScreeningRoleHeld(this)
+        val contactsOn = isContactsGranted(this)
+        val postNotifOn = isPostNotificationsGranted(this)
+        val batteryOn = isBatteryUnrestricted(this)
+
+        renderSummary(
+            accOn = accOn,
+            notifOn = notifOn,
+            adminOn = adminOn,
+            callSupported = callSupported,
+            callRoleOn = callRoleOn,
+            contactsOn = contactsOn,
+            postNotifOn = postNotifOn,
+            batteryOn = batteryOn
+        )
+
         renderRowState(
             refs = accessibilityRow,
-            isGranted = isAccessibilityEnabled(this),
+            isGranted = accOn,
             grantedText = "ACTIVE",
             pendingText = "OFF",
             actionWhenPending = "Open Settings",
@@ -322,7 +400,7 @@ class PermissionsSetupActivity : AppCompatActivity() {
 
         renderRowState(
             refs = notifAccessRow,
-            isGranted = VajraNotificationListener.isPermissionGranted(this),
+            isGranted = notifOn,
             grantedText = "ACTIVE",
             pendingText = "OFF",
             actionWhenPending = "Allow Access",
@@ -331,17 +409,16 @@ class PermissionsSetupActivity : AppCompatActivity() {
 
         renderRowState(
             refs = deviceAdminRow,
-            isGranted = VajraDeviceAdminReceiver.isAdminActive(this),
+            isGranted = adminOn,
             grantedText = "ACTIVE",
             pendingText = "OFF",
             actionWhenPending = "Activate",
             isLocked = isLocked
         )
 
-        val callSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         renderRowState(
             refs = callRoleRow,
-            isGranted = callSupported && VajraCallScreeningService.isCallScreeningRoleHeld(this),
+            isGranted = callRoleOn,
             grantedText = "ACTIVE",
             pendingText = if (callSupported) "OFF" else "N/A",
             actionWhenPending = if (callSupported) "Set Role" else "Android 10+",
@@ -349,8 +426,17 @@ class PermissionsSetupActivity : AppCompatActivity() {
         )
 
         renderRowState(
+            refs = contactsRow,
+            isGranted = contactsOn,
+            grantedText = "ACTIVE",
+            pendingText = if (callSupported) "OFF" else "OPTIONAL",
+            actionWhenPending = "Allow Contacts",
+            isLocked = isLocked
+        )
+
+        renderRowState(
             refs = postNotifRow,
-            isGranted = isPostNotificationsGranted(this),
+            isGranted = postNotifOn,
             grantedText = "ACTIVE",
             pendingText = "OFF",
             actionWhenPending = "Allow",
@@ -359,7 +445,7 @@ class PermissionsSetupActivity : AppCompatActivity() {
 
         renderRowState(
             refs = batteryRow,
-            isGranted = isBatteryUnrestricted(this),
+            isGranted = batteryOn,
             grantedText = "ACTIVE",
             pendingText = "RESTRICTED",
             actionWhenPending = "Unrestrict",
@@ -373,8 +459,11 @@ class PermissionsSetupActivity : AppCompatActivity() {
         switchBlockNotifications.setOnCheckedChangeListener { _, isChecked ->
             if (!store.isStrictCurrentlyEnforced()) {
                 store.blockNotifications = isChecked
+                if (isChecked && !VajraNotificationListener.isPermissionGranted(this)) {
+                    toast("Notification Access bhi ON kar dena")
+                }
             } else {
-                switchBlockNotifications.isChecked = store.blockNotifications
+                renderAll()
                 toast("Strict Mode mein change nahi kar sakte")
             }
         }
@@ -386,10 +475,84 @@ class PermissionsSetupActivity : AppCompatActivity() {
         switchBlockCalls.setOnCheckedChangeListener { _, isChecked ->
             if (!store.isStrictCurrentlyEnforced()) {
                 store.blockIncomingCalls = isChecked
+                if (isChecked) {
+                    val roleMissing = !VajraCallScreeningService.isCallScreeningRoleHeld(this)
+                    val contactsMissing = !isContactsGranted(this)
+                    when {
+                        roleMissing && contactsMissing ->
+                            toast("Call role aur Contacts permission dono ON karo")
+                        roleMissing ->
+                            toast("Call Screening role bhi ON karo")
+                        contactsMissing ->
+                            toast("Saved calls ke liye Contacts permission bhi ON karo")
+                    }
+                }
             } else {
-                switchBlockCalls.isChecked = store.blockIncomingCalls
+                renderAll()
                 toast("Strict Mode mein change nahi kar sakte")
             }
+        }
+    }
+
+    private fun renderSummary(
+        accOn: Boolean,
+        notifOn: Boolean,
+        adminOn: Boolean,
+        callSupported: Boolean,
+        callRoleOn: Boolean,
+        contactsOn: Boolean,
+        postNotifOn: Boolean,
+        batteryOn: Boolean
+    ) {
+        val activeCount = listOf(
+            accOn,
+            notifOn,
+            adminOn,
+            postNotifOn,
+            batteryOn
+                ).count { it } + if (callSupported) {
+            listOf(callRoleOn, contactsOn).count { it }
+        } else {
+            0
+        }
+        val totalCount = if (callSupported) 7 else 5
+
+        val coreMissing = mutableListOf<String>()
+        if (!accOn) coreMissing.add("Accessibility")
+        if (!notifOn) coreMissing.add("Notification Access")
+        if (!adminOn) coreMissing.add("Uninstall Guard")
+        if (!postNotifOn) coreMissing.add("Timer Notif")
+        if (!batteryOn) coreMissing.add("Battery")
+
+        val callMissing = mutableListOf<String>()
+        if (callSupported && store.blockIncomingCalls) {
+            if (!callRoleOn) callMissing.add("Call Role")
+            if (!contactsOn) callMissing.add("Contacts")
+        }
+
+        val disconnected = mutableListOf<String>()
+        if (accOn && !VajraAccessibilityService.isConnected) disconnected.add("Accessibility")
+        if (notifOn && !VajraNotificationListener.isConnected) disconnected.add("Notification")
+
+        val allRequiredReady = coreMissing.isEmpty() && callMissing.isEmpty() && disconnected.isEmpty()
+
+        summaryTitle.text = "Shields Status: $activeCount / $totalCount ACTIVE"
+        if (allRequiredReady) {
+            summaryCard.background = roundedShape(COLOR_OK_DIM, 12, COLOR_OK, 1)
+            summaryTitle.setTextColor(Color.parseColor(COLOR_OK))
+            summaryDetail.text = if (activeCount == totalCount) {
+                "Sab shields ready hain — Strict Mode lock ke liye full protection ON hai."
+            } else {
+                "Core shields ready hain. Call blocker use karna ho toh Call Role aur Contacts ON karo."
+            }
+        } else {
+            summaryCard.background = roundedShape(COLOR_WARN_DIM, 12, COLOR_WARN, 1)
+            summaryTitle.setTextColor(Color.parseColor(COLOR_WARN))
+            val parts = mutableListOf<String>()
+            if (coreMissing.isNotEmpty()) parts.add("Off: ${coreMissing.joinToString(", ")}")
+            if (callMissing.isNotEmpty()) parts.add("Call shield off: ${callMissing.joinToString(", ")}")
+            if (disconnected.isNotEmpty()) parts.add("Reconnect: ${disconnected.joinToString(", ")}")
+            summaryDetail.text = parts.joinToString(" • ")
         }
     }
 
@@ -420,6 +583,31 @@ class PermissionsSetupActivity : AppCompatActivity() {
             refs.button.isEnabled = !isLocked
             refs.button.alpha = if (isLocked) 0.45f else 1f
         }
+    }
+
+    private fun requestRuntimePermissionOrSettings(
+        permission: String,
+        askedKey: String,
+        launcher: androidx.activity.result.ActivityResultLauncher<String>,
+        settingsHint: String
+    ) {
+        val prefs = getSharedPreferences(PERM_PREFS_NAME, Context.MODE_PRIVATE)
+        val askedBefore = prefs.getBoolean(askedKey, false)
+        val showRationale = ActivityCompat.shouldShowRequestPermissionRationale(this, permission)
+        if (askedBefore && !showRationale) {
+            openAppInfoSettings()
+            toast(settingsHint)
+        } else {
+            prefs.edit().putBoolean(askedKey, true).apply()
+            launcher.launch(permission)
+        }
+    }
+
+    private fun openAppInfoSettings() {
+        val appInfoIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        openIntentSafely(appInfoIntent)
     }
 
     @SuppressLint("BatteryLife")
@@ -517,7 +705,7 @@ class PermissionsSetupActivity : AppCompatActivity() {
         return card to PermissionRowRefs(badge = badge, button = button)
     }
 
-        private fun createToggleRow(labelText: String, switchView: SwitchCompat): LinearLayout {
+    private fun createToggleRow(labelText: String, switchView: SwitchCompat): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -596,6 +784,10 @@ class PermissionsSetupActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val PERM_PREFS_NAME = "vajra_perm_ui_prefs"
+        private const val KEY_ASKED_CONTACTS = "asked_read_contacts"
+        private const val KEY_ASKED_POST_NOTIF = "asked_post_notifications"
+
         private const val COLOR_BG = "#0B0F19"
         private const val COLOR_SURFACE = "#131A2B"
         private const val COLOR_ELEVATED = "#1C253B"
@@ -632,6 +824,13 @@ class PermissionsSetupActivity : AppCompatActivity() {
             }
         }
 
+        fun isContactsGranted(context: Context): Boolean {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CONTACTS
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
         fun isPostNotificationsGranted(context: Context): Boolean {
             return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 ContextCompat.checkSelfPermission(
@@ -647,4 +846,3 @@ class PermissionsSetupActivity : AppCompatActivity() {
         }
     }
 }
-
