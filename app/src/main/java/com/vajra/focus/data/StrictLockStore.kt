@@ -8,12 +8,17 @@ import android.provider.Settings
 import android.util.Base64
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.UUID
 
 class StrictLockStore(context: Context) {
 
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val leaderboard: LeaderboardStore by lazy { LeaderboardStore(appContext) }
+
+    @Volatile
+    private var lastLeaderboardSyncElapsedMs: Long = 0L
 
     var isStrictActive: Boolean
         get() = prefs.getBoolean(KEY_STRICT_ACTIVE, false)
@@ -21,7 +26,17 @@ class StrictLockStore(context: Context) {
             if (!value) {
                 clearStrictMode()
             } else {
-                prefs.edit().putBoolean(KEY_STRICT_ACTIVE, true).commit()
+                val nowWall = System.currentTimeMillis()
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val editor = prefs.edit().putBoolean(KEY_STRICT_ACTIVE, true)
+                if (prefs.getString(KEY_STRICT_SESSION_ID, null).isNullOrBlank()) {
+                    editor.putString(KEY_STRICT_SESSION_ID, generateSessionId())
+                        .putLong(KEY_STRICT_START_WALL, nowWall)
+                        .putLong(KEY_STRICT_START_ELAPSED, nowElapsed)
+                        .putInt(KEY_STRICT_START_BOOT, getCurrentBootCount())
+                        .putLong(KEY_STRICT_DURATION_MS, 0L)
+                }
+                editor.commit()
             }
         }
 
@@ -58,45 +73,55 @@ class StrictLockStore(context: Context) {
 
         val endWall = strictEndTimeMs
         val endElapsed = prefs.getLong(KEY_STRICT_END_ELAPSED, 0L)
-        if (endWall <= 0L && endElapsed <= 0L) return true
-
-        val savedBoot = prefs.getInt(KEY_STRICT_BOOT_COUNT, -1)
-        val currentBoot = getCurrentBootCount()
-        if (endElapsed > 0L && savedBoot >= 0 && currentBoot == savedBoot) {
-            if (SystemClock.elapsedRealtime() >= endElapsed) {
-                clearStrictMode()
+        if (endWall > 0L || endElapsed > 0L) {
+            val savedBoot = prefs.getInt(KEY_STRICT_BOOT_COUNT, -1)
+            val currentBoot = getCurrentBootCount()
+            if (endElapsed > 0L && savedBoot >= 0 && currentBoot == savedBoot) {
+                if (SystemClock.elapsedRealtime() >= endElapsed) {
+                    finalizeAndClearStrictMode(countAsSession = true)
+                    return false
+                }
+            } else if (endWall > 0L && System.currentTimeMillis() >= endWall) {
+                finalizeAndClearStrictMode(countAsSession = true)
                 return false
             }
-            return true
         }
 
-        if (endWall > 0L && System.currentTimeMillis() >= endWall) {
-            clearStrictMode()
-            return false
-        }
+        syncStrictProgressToLeaderboard(force = false)
         return true
     }
 
     fun activateStrictMode(durationMs: Long) {
-        val endWall = if (durationMs > 0L) System.currentTimeMillis() + durationMs else 0L
-        val endElapsed = if (durationMs > 0L) SystemClock.elapsedRealtime() + durationMs else 0L
-        val bootCount = if (durationMs > 0L) getCurrentBootCount() else -1
+        if (isStrictActive && !prefs.getString(KEY_STRICT_SESSION_ID, null).isNullOrBlank()) {
+            finalizeAndClearStrictMode(countAsSession = false)
+        }
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val bootCount = getCurrentBootCount()
+        val endWall = if (safeDuration > 0L) nowWall + safeDuration else 0L
+        val endElapsed = if (safeDuration > 0L) nowElapsed + safeDuration else 0L
+        val sessionId = generateSessionId()
+
         prefs.edit()
             .putBoolean(KEY_STRICT_ACTIVE, true)
             .putLong(KEY_STRICT_END_TIME, endWall)
             .putLong(KEY_STRICT_END_ELAPSED, endElapsed)
-            .putInt(KEY_STRICT_BOOT_COUNT, bootCount)
+            .putInt(KEY_STRICT_BOOT_COUNT, if (safeDuration > 0L) bootCount else -1)
+            .putString(KEY_STRICT_SESSION_ID, sessionId)
+            .putLong(KEY_STRICT_START_WALL, nowWall)
+            .putLong(KEY_STRICT_START_ELAPSED, nowElapsed)
+            .putInt(KEY_STRICT_START_BOOT, bootCount)
+            .putLong(KEY_STRICT_DURATION_MS, safeDuration)
             .putBoolean(KEY_NORMAL_FOCUS_ACTIVE, false)
             .commit()
+
+        lastLeaderboardSyncElapsedMs = nowElapsed
+        leaderboard.syncActiveStrictSession(sessionId, 0L)
     }
 
     fun clearStrictMode() {
-        prefs.edit()
-            .putBoolean(KEY_STRICT_ACTIVE, false)
-            .putLong(KEY_STRICT_END_TIME, 0L)
-            .putLong(KEY_STRICT_END_ELAPSED, 0L)
-            .putInt(KEY_STRICT_BOOT_COUNT, -1)
-            .commit()
+        finalizeAndClearStrictMode(countAsSession = false)
     }
 
     fun getRemainingMillis(): Long {
@@ -113,6 +138,94 @@ class StrictLockStore(context: Context) {
         return (endWall - System.currentTimeMillis()).coerceAtLeast(0L)
     }
 
+    fun getStrictSessionElapsedMs(): Long {
+        if (!isStrictActive) return 0L
+        val startElapsed = prefs.getLong(KEY_STRICT_START_ELAPSED, 0L)
+        val startWall = prefs.getLong(KEY_STRICT_START_WALL, 0L)
+        val startBoot = prefs.getInt(KEY_STRICT_START_BOOT, -1)
+        val currentBoot = getCurrentBootCount()
+        val durationLimit = prefs.getLong(KEY_STRICT_DURATION_MS, 0L).coerceAtLeast(0L)
+
+        val rawElapsed = if (startElapsed > 0L && startBoot >= 0 && currentBoot == startBoot) {
+            (SystemClock.elapsedRealtime() - startElapsed).coerceAtLeast(0L)
+        } else if (startWall > 0L) {
+            (System.currentTimeMillis() - startWall).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        return if (durationLimit > 0L) {
+            rawElapsed.coerceAtMost(durationLimit)
+        } else {
+            rawElapsed.coerceAtMost(MAX_OPEN_SESSION_MS)
+        }
+    }
+
+    fun syncActiveSessionToLeaderboardNow() {
+        if (isStrictCurrentlyEnforced()) {
+            syncStrictProgressToLeaderboard(force = true)
+        }
+    }
+
+    @Synchronized
+    private fun syncStrictProgressToLeaderboard(force: Boolean) {
+        if (!isStrictActive) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force &&
+            lastLeaderboardSyncElapsedMs > 0L &&
+            nowElapsed >= lastLeaderboardSyncElapsedMs &&
+            nowElapsed - lastLeaderboardSyncElapsedMs < SYNC_THROTTLE_MS
+        ) {
+            return
+        }
+
+        var sessionId = prefs.getString(KEY_STRICT_SESSION_ID, null).orEmpty()
+        if (sessionId.isBlank()) {
+            sessionId = generateSessionId()
+            prefs.edit()
+                .putString(KEY_STRICT_SESSION_ID, sessionId)
+                .putLong(KEY_STRICT_START_WALL, System.currentTimeMillis())
+                .putLong(KEY_STRICT_START_ELAPSED, nowElapsed)
+                .putInt(KEY_STRICT_START_BOOT, getCurrentBootCount())
+                .putLong(KEY_STRICT_DURATION_MS, 0L)
+                .commit()
+        }
+
+        val elapsed = getStrictSessionElapsedMs()
+        lastLeaderboardSyncElapsedMs = nowElapsed
+        leaderboard.syncActiveStrictSession(sessionId, elapsed)
+    }
+
+    @Synchronized
+    private fun finalizeAndClearStrictMode(countAsSession: Boolean) {
+        val sessionId = prefs.getString(KEY_STRICT_SESSION_ID, null)
+        val finalElapsed = if (!sessionId.isNullOrBlank()) getStrictSessionElapsedMs() else 0L
+
+        if (!sessionId.isNullOrBlank()) {
+            leaderboard.finishStrictSession(
+                sessionId = sessionId,
+                finalElapsedMs = finalElapsed,
+                countAsSession = countAsSession
+            )
+        }
+        lastLeaderboardSyncElapsedMs = 0L
+
+        prefs.edit()
+            .putBoolean(KEY_STRICT_ACTIVE, false)
+            .putLong(KEY_STRICT_END_TIME, 0L)
+            .putLong(KEY_STRICT_END_ELAPSED, 0L)
+            .putInt(KEY_STRICT_BOOT_COUNT, -1)
+            .putString(KEY_STRICT_SESSION_ID, "")
+            .putLong(KEY_STRICT_START_WALL, 0L)
+            .putLong(KEY_STRICT_START_ELAPSED, 0L)
+            .putInt(KEY_STRICT_START_BOOT, -1)
+            .putLong(KEY_STRICT_DURATION_MS, 0L)
+            .commit()
+    }
+
+    private fun generateSessionId(): String {
+        return "strict_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+    }
     // --- Emergency Exit PIN (Default: 998877) ---
 
     fun hasCustomEmergencyPin(): Boolean {
@@ -147,6 +260,18 @@ class StrictLockStore(context: Context) {
         return (MAX_PIN_ATTEMPTS - failed).coerceAtLeast(0)
     }
 
+    fun getTotalWrongPinAttempts(): Int {
+        return prefs.getInt(KEY_PIN_TOTAL_WRONG, 0).coerceAtLeast(0)
+    }
+
+    fun getPinLockoutCount(): Int {
+        return prefs.getInt(KEY_PIN_LOCKOUT_COUNT, 0).coerceAtLeast(0)
+    }
+
+    fun getLastPinLockoutStage(): Int {
+        return prefs.getInt(KEY_PIN_LAST_LOCKOUT_STAGE, 0).coerceAtLeast(0)
+    }
+
     fun verifyEmergencyPin(rawPin: String): Boolean {
         if (isPinLockedOut()) return false
         val candidate = rawPin.trim()
@@ -158,9 +283,14 @@ class StrictLockStore(context: Context) {
         }
 
         val failed = prefs.getInt(KEY_PIN_FAILED_ATTEMPTS, 0) + 1
+        val totalWrong = prefs.getInt(KEY_PIN_TOTAL_WRONG, 0) + 1
         if (failed >= MAX_PIN_ATTEMPTS) {
+            val newLockoutCount = prefs.getInt(KEY_PIN_LOCKOUT_COUNT, 0) + 1
             prefs.edit()
                 .putInt(KEY_PIN_FAILED_ATTEMPTS, 0)
+                .putInt(KEY_PIN_TOTAL_WRONG, totalWrong)
+                .putInt(KEY_PIN_LOCKOUT_COUNT, newLockoutCount)
+                .putInt(KEY_PIN_LAST_LOCKOUT_STAGE, totalWrong)
                 .putLong(KEY_PIN_LOCKOUT_UNTIL_WALL, System.currentTimeMillis() + PIN_LOCKOUT_DURATION_MS)
                 .putLong(KEY_PIN_LOCKOUT_UNTIL_ELAPSED, SystemClock.elapsedRealtime() + PIN_LOCKOUT_DURATION_MS)
                 .putInt(KEY_PIN_LOCKOUT_BOOT, getCurrentBootCount())
@@ -168,6 +298,7 @@ class StrictLockStore(context: Context) {
         } else {
             prefs.edit()
                 .putInt(KEY_PIN_FAILED_ATTEMPTS, failed)
+                .putInt(KEY_PIN_TOTAL_WRONG, totalWrong)
                 .commit()
         }
         return false
@@ -175,7 +306,7 @@ class StrictLockStore(context: Context) {
 
     fun clearStrictModeWithPin(rawPin: String): Boolean {
         if (!verifyEmergencyPin(rawPin)) return false
-        clearStrictMode()
+        finalizeAndClearStrictMode(countAsSession = false)
         return true
     }
 
@@ -232,6 +363,9 @@ class StrictLockStore(context: Context) {
     private fun resetPinAttemptsAndLockout() {
         prefs.edit()
             .putInt(KEY_PIN_FAILED_ATTEMPTS, 0)
+            .putInt(KEY_PIN_TOTAL_WRONG, 0)
+            .putInt(KEY_PIN_LOCKOUT_COUNT, 0)
+            .putInt(KEY_PIN_LAST_LOCKOUT_STAGE, 0)
             .putLong(KEY_PIN_LOCKOUT_UNTIL_WALL, 0L)
             .putLong(KEY_PIN_LOCKOUT_UNTIL_ELAPSED, 0L)
             .putInt(KEY_PIN_LOCKOUT_BOOT, -1)
@@ -413,12 +547,19 @@ class StrictLockStore(context: Context) {
         private const val PIN_LOCKOUT_DURATION_MS = 60_000L
         private const val MIN_PIN_LENGTH = 4
         private const val MAX_PIN_LENGTH = 8
+        private const val SYNC_THROTTLE_MS = 10_000L
+        private const val MAX_OPEN_SESSION_MS = 24L * 60L * 60L * 1000L
 
         private const val PREFS_NAME = "vajra_strict_lock_prefs"
         private const val KEY_STRICT_ACTIVE = "strict_active"
         private const val KEY_STRICT_END_TIME = "strict_end_time_ms"
         private const val KEY_STRICT_END_ELAPSED = "strict_end_elapsed_ms"
         private const val KEY_STRICT_BOOT_COUNT = "strict_boot_count"
+        private const val KEY_STRICT_SESSION_ID = "strict_session_id"
+        private const val KEY_STRICT_START_WALL = "strict_start_wall_ms"
+        private const val KEY_STRICT_START_ELAPSED = "strict_start_elapsed_ms"
+        private const val KEY_STRICT_START_BOOT = "strict_start_boot_count"
+        private const val KEY_STRICT_DURATION_MS = "strict_duration_ms"
         private const val KEY_NORMAL_FOCUS_ACTIVE = "normal_focus_active"
         private const val KEY_BLOCK_NOTIFICATIONS = "block_notifications"
         private const val KEY_BLOCK_CALLS = "block_incoming_calls"
@@ -431,6 +572,9 @@ class StrictLockStore(context: Context) {
         private const val KEY_EMERGENCY_PIN_HASH = "emergency_pin_hash"
         private const val KEY_EMERGENCY_PIN_SALT = "emergency_pin_salt"
         private const val KEY_PIN_FAILED_ATTEMPTS = "pin_failed_attempts"
+        private const val KEY_PIN_TOTAL_WRONG = "pin_total_wrong_attempts"
+        private const val KEY_PIN_LOCKOUT_COUNT = "pin_lockout_count"
+        private const val KEY_PIN_LAST_LOCKOUT_STAGE = "pin_last_lockout_stage"
         private const val KEY_PIN_LOCKOUT_UNTIL_WALL = "pin_lockout_until_wall_ms"
         private const val KEY_PIN_LOCKOUT_UNTIL_ELAPSED = "pin_lockout_until_elapsed_ms"
         private const val KEY_PIN_LOCKOUT_BOOT = "pin_lockout_boot_count"
