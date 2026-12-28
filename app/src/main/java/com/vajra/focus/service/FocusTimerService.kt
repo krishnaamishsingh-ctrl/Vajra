@@ -26,8 +26,9 @@ class FocusTimerService : Service() {
 
     private lateinit var prefs: FocusPreferences
     private lateinit var store: StrictLockStore
-    private lateinit var notificationManager: NotificationManager
+    private var notificationManager: NotificationManager? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var isForegroundStarted = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -44,20 +45,21 @@ class FocusTimerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val keepRunning = when (intent?.action) {
             ACTION_START -> handleStart()
             ACTION_STOP -> handleStop()
             else -> handleRestoreOrStop()
         }
-        return START_STICKY
+        return if (keepRunning) START_STICKY else START_NOT_STICKY
     }
 
-    private fun handleStart() {
+    private fun handleStart(): Boolean {
+        val wasStrict = store.isStrictActive
         val strictEnforced = store.isStrictCurrentlyEnforced()
 
-        if (!strictEnforced && store.isStrictActive) {
-            completeSession()
-            return
+        if (!strictEnforced && wasStrict) {
+            completeFromForegroundStart()
+            return false
         }
 
         if (strictEnforced) {
@@ -70,20 +72,23 @@ class FocusTimerService : Service() {
                 prefs.startSession()
             }
             if (prefs.isStrictSessionActive) {
-                val remainingMs = prefs.getRemainingMs(SystemClock.elapsedRealtime())
-                if (prefs.mode != FocusMode.STOPWATCH && remainingMs > 0L) {
-                    store.activateStrictMode(remainingMs)
-                    if (store.blockNotifications) {
-                        VajraNotificationListener.clearActiveNow()
-                    }
-                } else if (prefs.mode != FocusMode.STOPWATCH) {
-                    completeSession()
-                    return
+                // Never re-activate Strict Mode from service alone (avoids PIN-unlock & reboot races).
+                if (prefs.mode != FocusMode.STOPWATCH) {
+                    completeFromForegroundStart()
+                    return false
                 } else {
-                    // Safety guard: never allow infinite Strict Mode in Stopwatch mode.
                     store.clearStrictMode()
                     store.isNormalFocusActive = true
                 }
+            } else if (SystemClock.elapsedRealtime() < prefs.startElapsedRealtimeMs) {
+                // Stale normal session left over from before reboot.
+                startForegroundCompat(buildOngoingNotification(formatClockSeconds(0L)))
+                store.clearStrictMode()
+                store.isNormalFocusActive = false
+                prefs.stopSession()
+                broadcastTick()
+                stopForegroundAndSelf()
+                return false
             } else {
                 store.clearStrictMode()
                 store.isNormalFocusActive = true
@@ -97,13 +102,14 @@ class FocusTimerService : Service() {
         handler.removeCallbacks(tickRunnable)
         broadcastTick()
         scheduleNextTick(computeDelayToNextTick())
+        return true
     }
 
-    private fun handleStop() {
+    private fun handleStop(): Boolean {
         if (store.isStrictCurrentlyEnforced()) {
-            // Strict Mode cannot be cancelled before timer completion.
+            // Strict Mode cannot be cancelled before timer completion (without PIN unlock).
             broadcastTick()
-            return
+            return true
         }
         handler.removeCallbacks(tickRunnable)
         store.clearStrictMode()
@@ -111,10 +117,11 @@ class FocusTimerService : Service() {
         prefs.stopSession()
         broadcastTick()
         stopForegroundAndSelf()
+        return false
     }
 
-    private fun handleRestoreOrStop() {
-        when {
+    private fun handleRestoreOrStop(): Boolean {
+        return when {
             store.isStrictCurrentlyEnforced() -> {
                 store.isNormalFocusActive = false
                 if (store.blockNotifications) {
@@ -123,21 +130,38 @@ class FocusTimerService : Service() {
                 startForegroundCompat(buildOngoingNotification(getCurrentClockText()))
                 broadcastTick()
                 scheduleNextTick(computeDelayToNextTick())
+                true
             }
             prefs.isRunning && !prefs.isStrictSessionActive -> {
-                store.isNormalFocusActive = true
-                startForegroundCompat(buildOngoingNotification(getCurrentClockText()))
-                broadcastTick()
-                scheduleNextTick(computeDelayToNextTick())
+                if (SystemClock.elapsedRealtime() < prefs.startElapsedRealtimeMs) {
+                    store.isNormalFocusActive = false
+                    prefs.stopSession()
+                    broadcastTick()
+                    stopForegroundAndSelf()
+                    false
+                } else {
+                    store.isNormalFocusActive = true
+                    startForegroundCompat(buildOngoingNotification(getCurrentClockText()))
+                    broadcastTick()
+                    scheduleNextTick(computeDelayToNextTick())
+                    true
+                }
             }
             prefs.isRunning && prefs.isStrictSessionActive -> {
                 completeSession()
+                false
             }
             else -> {
                 store.isNormalFocusActive = false
                 stopSelf()
+                false
             }
         }
+    }
+
+    private fun completeFromForegroundStart() {
+        startForegroundCompat(buildOngoingNotification(formatClockSeconds(0L)))
+        completeSession()
     }
 
     private fun onTick() {
@@ -155,7 +179,7 @@ class FocusTimerService : Service() {
                 return
             }
             val displaySeconds = (remainingMs + 999L) / 1000L
-            notificationManager.notify(
+            notifySafely(
                 ONGOING_NOTIFICATION_ID,
                 buildOngoingNotification(formatClockSeconds(displaySeconds))
             )
@@ -189,7 +213,7 @@ class FocusTimerService : Service() {
 
         if (prefs.mode == FocusMode.STOPWATCH) {
             val elapsedMs = prefs.getStopwatchElapsedMs(now)
-            notificationManager.notify(
+            notifySafely(
                 ONGOING_NOTIFICATION_ID,
                 buildOngoingNotification(formatClockSeconds(elapsedMs / 1000L))
             )
@@ -206,7 +230,7 @@ class FocusTimerService : Service() {
         }
 
         val displaySeconds = (remainingMs + 999L) / 1000L
-        notificationManager.notify(
+        notifySafely(
             ONGOING_NOTIFICATION_ID,
             buildOngoingNotification(formatClockSeconds(displaySeconds))
         )
@@ -216,7 +240,6 @@ class FocusTimerService : Service() {
         val delay = if (msIntoSecond == 0L) 1000L else msIntoSecond
         scheduleNextTick(delay.coerceIn(50L, 1000L))
     }
-
     private fun completeSession() {
         handler.removeCallbacks(tickRunnable)
         val completedMode = if (prefs.mode == FocusMode.STOPWATCH) FocusMode.TIMER else prefs.mode
@@ -273,19 +296,40 @@ class FocusTimerService : Service() {
     }
 
     private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                ONGOING_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(ONGOING_NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    ONGOING_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(ONGOING_NOTIFICATION_ID, notification)
+            }
+            isForegroundStarted = true
+        } catch (_: RuntimeException) {
+            // Avoid crashing if OS temporarily blocks foreground promotion.
+            isForegroundStarted = false
+        }
+    }
+
+    private fun notifySafely(id: Int, notification: Notification) {
+        try {
+            notificationManager?.notify(id, notification)
+        } catch (_: RuntimeException) {
+            // Ignore transient notification posting failures.
         }
     }
 
     private fun stopForegroundAndSelf() {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (isForegroundStarted) {
+            try {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            } catch (_: RuntimeException) {
+                // Ignore if already detached from foreground.
+            }
+            isForegroundStarted = false
+        }
         stopSelf()
     }
 
@@ -354,7 +398,7 @@ class FocusTimerService : Service() {
             .setContentIntent(createMainActivityPendingIntent())
             .build()
 
-        notificationManager.notify(COMPLETION_NOTIFICATION_ID, notification)
+        notifySafely(COMPLETION_NOTIFICATION_ID, notification)
     }
 
     private fun createMainActivityPendingIntent(): PendingIntent {
@@ -403,8 +447,8 @@ class FocusTimerService : Service() {
             description = getString(R.string.channel_alert_desc)
         }
 
-        notificationManager.createNotificationChannel(ongoingChannel)
-        notificationManager.createNotificationChannel(alertChannel)
+        notificationManager?.createNotificationChannel(ongoingChannel)
+        notificationManager?.createNotificationChannel(alertChannel)
     }
 
     override fun onDestroy() {
