@@ -12,6 +12,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.vajra.focus.data.LeaderboardStore
+import com.vajra.focus.data.ProfileStore
 import com.vajra.focus.data.StrictLockStore
 import java.util.concurrent.ConcurrentHashMap
 
@@ -28,6 +30,7 @@ class VajraNotificationListener : NotificationListenerService() {
         super.onListenerConnected()
         instance = this
         isConnected = true
+        LeaderboardStore(this).ensureDayRollover()
         if (store.isStrictCurrentlyEnforced()) {
             clearActiveDistractingNotifications()
         }
@@ -52,11 +55,17 @@ class VajraNotificationListener : NotificationListenerService() {
         val isNormal = !isStrict && store.isNormalFocusActive
         if (!isStrict && !isNormal) return
 
-        if (isStrict && sbn.packageName in WHATSAPP_PACKAGES) {
-            cacheMessageReplyAction(sbn)
-            if (store.blockIncomingCalls && isIncomingWhatsAppCall(sbn)) {
-                handleIncomingWhatsAppCall(sbn)
-                return
+        if (isStrict) {
+            LeaderboardStore(this).ensureDayRollover()
+            if (sbn.packageName in WHATSAPP_PACKAGES) {
+                if (store.blockIncomingCalls && isIncomingWhatsAppCall(sbn)) {
+                    handleIncomingWhatsAppCall(sbn)
+                    return
+                }
+                cacheMessageReplyAction(sbn)
+                if (isReplyableWhatsAppMessage(sbn)) {
+                    handleIncomingWhatsAppMessage(sbn)
+                }
             }
         }
 
@@ -120,14 +129,23 @@ class VajraNotificationListener : NotificationListenerService() {
         }
 
         if (!callerKey.endsWith("|unknown")) {
-            val directReply = findReplyAction(actions)
-            val replyAction = directReply ?: getCachedReplyAction(callerKey, now)
+            val replyAction = findReplyAction(actions) ?: getCachedReplyAction(callerKey, now)
             if (replyAction != null) {
                 sendAutoReplyIfCooldownPassed(callerKey, replyAction, now)
             }
         }
 
         cancelSafely(sbn.key)
+    }
+
+    private fun handleIncomingWhatsAppMessage(sbn: StatusBarNotification) {
+        val notification = sbn.notification ?: return
+        val actions = notification.actions ?: return
+        val senderKey = extractSenderKey(sbn.packageName, notification)
+        if (senderKey.endsWith("|unknown")) return
+
+        val replyAction = findReplyAction(actions) ?: return
+        sendAutoReplyIfCooldownPassed(senderKey, replyAction, System.currentTimeMillis())
     }
 
     private fun sendAutoReplyIfCooldownPassed(
@@ -174,15 +192,8 @@ class VajraNotificationListener : NotificationListenerService() {
     }
 
     private fun cacheMessageReplyAction(sbn: StatusBarNotification) {
+        if (!isReplyableWhatsAppMessage(sbn)) return
         val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        if (notification.category == Notification.CATEGORY_CALL) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            if (notification.extras?.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) == true) {
-                return
-            }
-        }
-
         val actions = notification.actions ?: return
         val replyAction = findReplyAction(actions) ?: return
         val senderKey = extractSenderKey(sbn.packageName, notification)
@@ -199,6 +210,35 @@ class VajraNotificationListener : NotificationListenerService() {
                 }
             }
         }
+    }
+
+    private fun isReplyableWhatsAppMessage(sbn: StatusBarNotification): Boolean {
+        val notification = sbn.notification ?: return false
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return false
+        if (notification.category == Notification.CATEGORY_CALL || notification.category == CATEGORY_MISSED_CALL) {
+            return false
+        }
+        val extras = notification.extras ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
+        ) {
+            return false
+        }
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+        if (convTitle.isNotEmpty() && !convTitle.equals(title, ignoreCase = true)) {
+            return false
+        }
+        val actions = notification.actions ?: return false
+        if (findReplyAction(actions) == null) return false
+        val combined = listOfNotNull(title, extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+            .joinToString(" ").lowercase()
+        if (combined.contains("missed call") ||
+            combined.contains("missed voice") ||
+            combined.contains("missed video") ||
+            combined.contains("outgoing call")
+        ) return false
+        return true
     }
 
     private fun getCachedReplyAction(callerKey: String, now: Long): Notification.Action? {
@@ -229,14 +269,9 @@ class VajraNotificationListener : NotificationListenerService() {
         val hasDecline = findActionMatching(actions, DECLINE_KEYWORDS) != null
         if (hasAnswer && hasDecline) return true
 
-        val isIncomingText = combinedText.contains("incoming") ||
-            combinedText.contains("इनकमिंग")
-        if (notification.category == Notification.CATEGORY_CALL &&
+        val isIncomingText = combinedText.contains("incoming") || combinedText.contains("इनकमिंग")
+        return notification.category == Notification.CATEGORY_CALL &&
             (isIncomingText || (notification.fullScreenIntent != null && hasDecline))
-        ) {
-            return true
-        }
-        return false
     }
 
     private fun extractSenderKey(pkg: String, notification: Notification): String {
@@ -244,21 +279,15 @@ class VajraNotificationListener : NotificationListenerService() {
         val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
             ?: ""
-        val cleaned = rawTitle
-            .trim()
-            .lowercase()
+        val cleaned = rawTitle.trim().lowercase()
             .replace(MESSAGE_COUNT_SUFFIX, "")
             .replace(WHITESPACE_REGEX, " ")
             .trim()
-
         if (cleaned.isEmpty() || cleaned in GENERIC_TITLES) return "$pkg|unknown"
         return "$pkg|$cleaned"
     }
 
-    private fun findActionMatching(
-        actions: Array<Notification.Action>,
-        keywords: List<String>
-    ): Notification.Action? {
+    private fun findActionMatching(actions: Array<Notification.Action>, keywords: List<String>): Notification.Action? {
         return actions.firstOrNull { action ->
             val label = action.title?.toString()?.trim()?.lowercase().orEmpty()
             label.isNotEmpty() && keywords.any { label.contains(it) }
@@ -274,15 +303,11 @@ class VajraNotificationListener : NotificationListenerService() {
 
     private fun shouldKeepNotification(sbn: StatusBarNotification): Boolean {
         val pkg = sbn.packageName
-        if (pkg == packageName) return true
-        if (pkg in ALWAYS_ALLOWED_PACKAGES) return true
-
+        if (pkg == packageName || pkg in ALWAYS_ALLOWED_PACKAGES) return true
         val category = sbn.notification?.category
         if (category == Notification.CATEGORY_ALARM) return true
         if (!store.blockIncomingCalls && category == Notification.CATEGORY_CALL) return true
-
-        if (pkg in SYSTEM_PACKAGES && sbn.isOngoing) return true
-        return false
+        return pkg in SYSTEM_PACKAGES && sbn.isOngoing
     }
 
     private fun cancelSafely(key: String) {
@@ -309,25 +334,18 @@ class VajraNotificationListener : NotificationListenerService() {
         editor?.apply()
     }
 
-    private data class CachedReply(
-        val action: Notification.Action,
-        val savedAtMs: Long
-    )
+    private data class CachedReply(val action: Notification.Action, val savedAtMs: Long)
 
     companion object {
-        @Volatile
-        var isConnected: Boolean = false
+        @Volatile var isConnected: Boolean = false
             private set
-
-        @Volatile
-        private var instance: VajraNotificationListener? = null
+        @Volatile private var instance: VajraNotificationListener? = null
 
         private const val PREFS_NAME = "vajra_auto_reply_prefs"
         private const val PREF_KEY_AUTO_REPLY = "whatsapp_auto_reply_message"
         private const val LAST_REPLY_PREFIX = "last_reply_"
         private const val CATEGORY_MISSED_CALL = "missed_call"
-        private const val DEFAULT_AUTO_REPLY =
-            "Abhi Strict Mode ON hai, timer ke baad call karunga."
+        private const val DEFAULT_AUTO_REPLY = ProfileStore.DEFAULT_WA_REPLY
 
         private const val REPLY_COOLDOWN_MS = 5 * 60 * 1000L
         private const val DECLINE_COOLDOWN_MS = 1500L
@@ -337,43 +355,14 @@ class VajraNotificationListener : NotificationListenerService() {
 
         private val MESSAGE_COUNT_SUFFIX = Regex("\\s*\\(\\d+\\s+messages?\\)\\s*$")
         private val WHITESPACE_REGEX = Regex("\\s+")
-
         private val cachedReplyActions = ConcurrentHashMap<String, CachedReply>()
         private val lastDeclineTimes = ConcurrentHashMap<String, Long>()
 
-        private val WHATSAPP_PACKAGES = setOf(
-            "com.whatsapp",
-            "com.whatsapp.w4b"
-        )
-
-        private val DECLINE_KEYWORDS = listOf(
-            "decline",
-            "reject",
-            "hang up",
-            "end call",
-            "अस्वीकार"
-        )
-
-        private val ANSWER_KEYWORDS = listOf(
-            "answer",
-            "accept",
-            "pick up",
-            "जवाब",
-            "उठाएं"
-        )
-
-        private val GENERIC_TITLES = setOf(
-            "whatsapp",
-            "whatsapp business",
-            "new message",
-            "messages"
-        )
-
-        private val SYSTEM_PACKAGES = setOf(
-            "android",
-            "com.android.systemui"
-        )
-
+        private val WHATSAPP_PACKAGES = setOf("com.whatsapp", "com.whatsapp.w4b")
+        private val DECLINE_KEYWORDS = listOf("decline", "reject", "hang up", "end call", "अस्वीकार")
+        private val ANSWER_KEYWORDS = listOf("answer", "accept", "pick up", "जवाब", "उठाएं")
+        private val GENERIC_TITLES = setOf("whatsapp", "whatsapp business", "new message", "messages")
+        private val SYSTEM_PACKAGES = setOf("android", "com.android.systemui")
         private val ALWAYS_ALLOWED_PACKAGES = setOf(
             "com.android.server.telecom",
             "com.android.phone",
@@ -381,14 +370,27 @@ class VajraNotificationListener : NotificationListenerService() {
         )
 
         fun getAutoReplyMessage(context: Context): String {
+            val profileStore = ProfileStore(context)
+            val profileMsg = profileStore.whatsappAutoReply.trim()
+            if (profileStore.isSetupComplete && profileMsg.isNotEmpty()) {
+                return profileMsg
+            }
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val saved = prefs.getString(PREF_KEY_AUTO_REPLY, null)?.trim()
-            return if (!saved.isNullOrEmpty()) saved else DEFAULT_AUTO_REPLY
+            val legacySaved = prefs.getString(PREF_KEY_AUTO_REPLY, null)?.trim()
+            return when {
+                !legacySaved.isNullOrEmpty() -> legacySaved
+                profileMsg.isNotEmpty() -> profileMsg
+                else -> DEFAULT_AUTO_REPLY
+            }
         }
 
         fun setAutoReplyMessage(context: Context, message: String) {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putString(PREF_KEY_AUTO_REPLY, message.trim()).apply()
+            val cleaned = message.trim().ifEmpty { DEFAULT_AUTO_REPLY }
+            ProfileStore(context).whatsappAutoReply = cleaned
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_KEY_AUTO_REPLY, cleaned)
+                .apply()
         }
 
         fun clearActiveNow() {
