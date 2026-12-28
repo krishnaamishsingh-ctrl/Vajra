@@ -1,6 +1,7 @@
 package com.vajra.focus
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,15 +14,23 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.text.InputFilter
+import android.text.InputType
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
@@ -32,6 +41,7 @@ import com.vajra.focus.data.PomodoroRound
 import com.vajra.focus.data.StrictLockStore
 import com.vajra.focus.databinding.ActivityMainBinding
 import com.vajra.focus.service.FocusTimerService
+import com.vajra.focus.service.VajraCallScreeningService
 import com.vajra.focus.service.VajraDeviceAdminReceiver
 import com.vajra.focus.service.VajraNotificationListener
 
@@ -44,8 +54,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnStudyHub: TextView
     private lateinit var btnPermissions: TextView
 
+    private val uiHandler = Handler(Looper.getMainLooper())
     private var isReceiverRegistered = false
     private var isUpdatingStrictSwitch = false
+
+    private var isHoldingStrictExit = false
+    private var strictHoldStartElapsedMs = 0L
+    private var lastHoldFeedbackMs = 0L
+    private var strictHoldRunnable: Runnable? = null
+    private var pinLockoutRunnable: Runnable? = null
+    private var emergencyPinDialog: AlertDialog? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -66,6 +84,8 @@ class MainActivity : AppCompatActivity() {
             when (intent?.action) {
                 FocusTimerService.ACTION_TICK_BROADCAST -> renderUi()
                 FocusTimerService.ACTION_COMPLETED_BROADCAST -> {
+                    cancelStrictHold(resetLabel = false)
+                    dismissPinDialog()
                     renderUi()
                     val modeName = intent.getStringExtra(FocusTimerService.EXTRA_COMPLETED_MODE)
                     val mode = FocusMode.fromName(modeName)
@@ -119,7 +139,13 @@ class MainActivity : AppCompatActivity() {
         renderUi()
     }
 
+    override fun onPause() {
+        cancelStrictHold(resetLabel = store.isStrictCurrentlyEnforced())
+        super.onPause()
+    }
+
     override fun onStop() {
+        cancelStrictHold(resetLabel = false)
         if (isReceiverRegistered) {
             try {
                 unregisterReceiver(timerReceiver)
@@ -129,6 +155,13 @@ class MainActivity : AppCompatActivity() {
             isReceiverRegistered = false
         }
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        cancelStrictHold(resetLabel = false)
+        cancelPinLockoutCountdown()
+        dismissPinDialog()
+        super.onDestroy()
     }
 
     private fun wrapWithV2TopBar(mainRoot: View): View {
@@ -220,6 +253,7 @@ class MainActivity : AppCompatActivity() {
         button.setTextColor(Color.parseColor(textHex))
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupListeners() {
         binding.btnModeTimer.setOnClickListener {
             if (!isAnySessionRunning()) {
@@ -284,19 +318,273 @@ class MainActivity : AppCompatActivity() {
             renderUi()
         }
 
+        binding.btnMainAction.setOnTouchListener { view, event ->
+            if (!store.isStrictCurrentlyEnforced()) {
+                if (isHoldingStrictExit) cancelStrictHold(resetLabel = false)
+                return@setOnTouchListener false
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                    startStrictHold(view)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
+                    val wasHolding = isHoldingStrictExit
+                    cancelStrictHold(resetLabel = true)
+                    if (wasHolding) {
+                        lastHoldFeedbackMs = SystemClock.elapsedRealtime()
+                        Toast.makeText(
+                            this,
+                            "Exit ke liye 5 second dabakar rakho",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
+                    cancelStrictHold(resetLabel = true)
+                    true
+                }
+                else -> true
+            }
+        }
+
         binding.btnMainAction.setOnClickListener {
             when {
                 store.isStrictCurrentlyEnforced() -> {
-                    Toast.makeText(
-                        this,
-                        "Strict Mode active hai — timer khatam hone tak band nahi hoga",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastHoldFeedbackMs > 600L) {
+                        Toast.makeText(
+                            this,
+                            "Exit ke liye button 5 second dabakar rakho",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
                 isNormalSessionRunning() -> stopFocusSessionService()
                 else -> requestPermissionAndStartSession()
             }
         }
+    }
+    private fun startStrictHold(view: View) {
+        cancelStrictHold(resetLabel = false)
+        isHoldingStrictExit = true
+        strictHoldStartElapsedMs = SystemClock.elapsedRealtime()
+        binding.btnMainAction.isPressed = true
+        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+
+        val tick = object : Runnable {
+            override fun run() {
+                if (!isHoldingStrictExit) return
+                if (!store.isStrictCurrentlyEnforced()) {
+                    cancelStrictHold(resetLabel = false)
+                    renderUi()
+                    return
+                }
+                val elapsed = SystemClock.elapsedRealtime() - strictHoldStartElapsedMs
+                val remaining = StrictLockStore.STRICT_EXIT_HOLD_MS - elapsed
+                if (remaining <= 0L) {
+                    cancelStrictHold(resetLabel = true)
+                    binding.btnMainAction.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    lastHoldFeedbackMs = SystemClock.elapsedRealtime()
+                    showEmergencyExitPinDialog()
+                    return
+                }
+                val secs = ((remaining + 99L) / 100L) / 10.0
+                binding.btnMainAction.text = String.format(java.util.Locale.US, "Hold %.1fs to Exit", secs)
+                uiHandler.postDelayed(this, HOLD_TICK_INTERVAL_MS)
+            }
+        }
+        strictHoldRunnable = tick
+        uiHandler.post(tick)
+    }
+
+    private fun cancelStrictHold(resetLabel: Boolean) {
+        strictHoldRunnable?.let { uiHandler.removeCallbacks(it) }
+        strictHoldRunnable = null
+        isHoldingStrictExit = false
+        if (::binding.isInitialized) {
+            binding.btnMainAction.isPressed = false
+            if (resetLabel && store.isStrictCurrentlyEnforced()) {
+                binding.btnMainAction.text = STRICT_EXIT_BUTTON_LABEL
+            }
+        }
+    }
+
+    private fun showEmergencyExitPinDialog() {
+        if (isFinishing || isDestroyed || !store.isStrictCurrentlyEnforced()) return
+        dismissPinDialog()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(4))
+        }
+
+        val descView = TextView(this).apply {
+            text = "Strict Mode band karne ke liye Emergency Exit PIN enter karo."
+            setTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            textSize = 13f
+        }
+        container.addView(descView)
+
+        val inputPin = EditText(this).apply {
+            hint = "Enter PIN"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(8))
+            setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+            setHintTextColor(Color.parseColor(COLOR_TEXT_SECONDARY))
+            textSize = 18f
+            gravity = Gravity.CENTER
+        }
+        container.addView(
+            inputPin,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        )
+
+        val errorView = TextView(this).apply {
+            setTextColor(Color.parseColor(COLOR_STRICT))
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            visibility = View.GONE
+        }
+        container.addView(
+            errorView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        )
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Emergency Exit")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Unlock", null)
+            .create()
+
+        dialog.setOnDismissListener {
+            cancelPinLockoutCountdown()
+            if (emergencyPinDialog === dialog) {
+                emergencyPinDialog = null
+            }
+        }
+
+        dialog.setOnShowListener {
+            val unlockBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            updatePinLockoutUi(inputPin, errorView, unlockBtn)
+
+            unlockBtn.setOnClickListener {
+                if (!store.isStrictCurrentlyEnforced()) {
+                    dialog.dismiss()
+                    renderUi()
+                    return@setOnClickListener
+                }
+                if (store.isPinLockedOut()) {
+                    updatePinLockoutUi(inputPin, errorView, unlockBtn)
+                    return@setOnClickListener
+                }
+                val entered = inputPin.text?.toString()?.trim().orEmpty()
+                if (entered.isEmpty()) {
+                    errorView.text = "Pehle PIN enter karo"
+                    errorView.visibility = View.VISIBLE
+                    return@setOnClickListener
+                }
+                if (store.clearStrictModeWithPin(entered)) {
+                    dialog.dismiss()
+                    stopSessionAfterStrictUnlock()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Strict Mode unlock ho gaya",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    inputPin.text?.clear()
+                    if (store.isPinLockedOut()) {
+                        updatePinLockoutUi(inputPin, errorView, unlockBtn)
+                    } else {
+                        val left = store.getRemainingPinAttempts()
+                        errorView.text = "Galat PIN! $left attempts bache hain."
+                        errorView.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+
+        emergencyPinDialog = dialog
+        dialog.show()
+    }
+
+    private fun updatePinLockoutUi(
+        inputPin: EditText,
+        errorView: TextView,
+        unlockBtn: View
+    ) {
+        cancelPinLockoutCountdown()
+        val remainingMs = store.getPinLockoutRemainingMs()
+        if (remainingMs <= 0L) {
+            inputPin.isEnabled = true
+            unlockBtn.isEnabled = true
+            errorView.visibility = View.GONE
+            return
+        }
+
+        inputPin.isEnabled = false
+        unlockBtn.isEnabled = false
+        errorView.visibility = View.VISIBLE
+
+        val tick = object : Runnable {
+            override fun run() {
+                val leftMs = store.getPinLockoutRemainingMs()
+                if (leftMs <= 0L) {
+                    inputPin.isEnabled = true
+                    unlockBtn.isEnabled = true
+                    errorView.visibility = View.GONE
+                    pinLockoutRunnable = null
+                    return
+                }
+                val secs = (leftMs + 999L) / 1000L
+                errorView.text = "5 galat tries! ${secs}s baad dobara try karo."
+                uiHandler.postDelayed(this, 1000L)
+            }
+        }
+        pinLockoutRunnable = tick
+        uiHandler.post(tick)
+    }
+
+    private fun cancelPinLockoutCountdown() {
+        pinLockoutRunnable?.let { uiHandler.removeCallbacks(it) }
+        pinLockoutRunnable = null
+    }
+
+    private fun dismissPinDialog() {
+        cancelPinLockoutCountdown()
+        try {
+            emergencyPinDialog?.dismiss()
+        } catch (_: IllegalArgumentException) {
+            // Window already detached.
+        }
+        emergencyPinDialog = null
+    }
+
+    private fun stopSessionAfterStrictUnlock() {
+        store.clearStrictMode()
+        store.isNormalFocusActive = false
+        val intent = Intent(this, FocusTimerService::class.java).apply {
+            action = FocusTimerService.ACTION_STOP
+        }
+        try {
+            startService(intent)
+        } catch (_: RuntimeException) {
+            // Ignore if service is not running.
+        }
+        prefs.stopSession()
+        renderUi()
     }
 
     private fun setupBackNavigation() {
@@ -305,7 +593,7 @@ class MainActivity : AppCompatActivity() {
                 if (store.isStrictCurrentlyEnforced()) {
                     Toast.makeText(
                         this@MainActivity,
-                        "Strict Mode active — Study Hub upar se open karo",
+                        "Strict Mode active — Study Hub kholo ya button 5s hold karo",
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
@@ -413,7 +701,11 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, FocusTimerService::class.java).apply {
             action = FocusTimerService.ACTION_STOP
         }
-        startService(intent)
+        try {
+            startService(intent)
+        } catch (_: RuntimeException) {
+            // Ignore if service is not running.
+        }
         prefs.stopSession()
         renderUi()
     }
@@ -429,7 +721,6 @@ class MainActivity : AppCompatActivity() {
             // Ignore transient start restriction.
         }
     }
-
     private fun syncExpiredState(): Boolean {
         val isStrictRunning = store.isStrictCurrentlyEnforced()
         if (!isStrictRunning && prefs.isRunning && prefs.isStrictSessionActive) {
@@ -478,8 +769,16 @@ class MainActivity : AppCompatActivity() {
         val accOn = PermissionsSetupActivity.isAccessibilityEnabled(this)
         val notifOn = VajraNotificationListener.isPermissionGranted(this)
         val adminOn = VajraDeviceAdminReceiver.isAdminActive(this)
+        val callSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val callRoleOn = callSupported && VajraCallScreeningService.isCallScreeningRoleHeld(this)
+        val contactsOn = PermissionsSetupActivity.isContactsGranted(this)
+        val postNotifOn = PermissionsSetupActivity.isPostNotificationsGranted(this)
         val batOn = PermissionsSetupActivity.isBatteryUnrestricted(this)
-        val activeCount = listOf(accOn, notifOn, adminOn, batOn).count { it }
+        val coreReady = accOn && notifOn && adminOn && postNotifOn && batOn
+        val callReady = !callSupported || !store.blockIncomingCalls || (callRoleOn && contactsOn)
+        val activeCount = listOf(accOn, notifOn, adminOn, postNotifOn, batOn).count { it } +
+            if (callSupported) listOf(callRoleOn, contactsOn).count { it } else 0
+        val totalCount = if (callSupported) 7 else 5
 
         when {
             !accOn -> {
@@ -491,8 +790,8 @@ class MainActivity : AppCompatActivity() {
                     strokeHex = COLOR_WARN
                 )
             }
-            activeCount == 4 -> {
-                btnPermissions.text = if (isStrictRunning) "Shields Locked" else "Shields (4/4)"
+            coreReady && callReady -> {
+                btnPermissions.text = if (isStrictRunning) "Shields Locked" else "Shields ($activeCount/$totalCount)"
                 styleTopBarButton(
                     button = btnPermissions,
                     fillHex = COLOR_OK_DIM,
@@ -501,7 +800,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             else -> {
-                btnPermissions.text = "Shields ($activeCount/4)"
+                btnPermissions.text = "Shields ($activeCount/$totalCount)"
                 styleTopBarButton(
                     button = btnPermissions,
                     fillHex = COLOR_ELEVATED,
@@ -545,7 +844,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.layoutPresets.visibility = if (currentMode == FocusMode.TIMER) {
             View.VISIBLE
-                } else {
+        } else {
             View.GONE
         }
 
@@ -619,7 +918,6 @@ class MainActivity : AppCompatActivity() {
         } else {
             remainingMs / 1000L
         }
-
         binding.tvTimerDisplay.text = FocusTimerService.formatClockSeconds(displaySeconds)
 
         val progress = if (isNormalRunning) {
@@ -703,11 +1001,13 @@ class MainActivity : AppCompatActivity() {
         val button = binding.btnMainAction
         when {
             isStrictRunning -> {
-                button.text = getString(R.string.btn_strict_locked)
-                button.isEnabled = false
+                button.isEnabled = true
+                if (!isHoldingStrictExit) {
+                    button.text = STRICT_EXIT_BUTTON_LABEL
+                }
                 button.backgroundTintList = ColorStateList.valueOf(getColor(R.color.accent_strict_dim))
                 button.setTextColor(getColor(R.color.accent_strict))
-                binding.tvStrictEscapeHint.text = "Strict Mode locked — sirf Study Hub open hoga"
+                binding.tvStrictEscapeHint.text = "Study Hub khol sakte ho • Exit: 5s hold + PIN"
                 binding.tvStrictEscapeHint.visibility = View.VISIBLE
             }
             isNormalRunning -> {
@@ -763,6 +1063,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val PROGRESS_MAX = 1000
+        private const val HOLD_TICK_INTERVAL_MS = 100L
+        private const val STRICT_EXIT_BUTTON_LABEL = "Hold 5s: Emergency Exit"
 
         private const val COLOR_BG = "#0B0F19"
         private const val COLOR_SURFACE = "#131A2B"
@@ -774,7 +1076,8 @@ class MainActivity : AppCompatActivity() {
         private const val COLOR_OK_DIM = "#113322"
         private const val COLOR_WARN = "#F59E0B"
         private const val COLOR_WARN_DIM = "#3A280B"
+        private const val COLOR_STRICT = "#EF4444"
         private const val COLOR_TEXT_PRIMARY = "#E2E8F0"
+        private const val COLOR_TEXT_SECONDARY = "#94A3B8"
     }
 }
-
