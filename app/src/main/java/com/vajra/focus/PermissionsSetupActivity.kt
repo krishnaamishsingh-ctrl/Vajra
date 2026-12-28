@@ -517,5 +517,134 @@ class PermissionsSetupActivity : AppCompatActivity() {
         return card to PermissionRowRefs(badge = badge, button = button)
     }
 
-    private fun createToggleRow(labelText: String, switchView: SwitchCompat): LinearLayout {
-        retur
+        private fun createToggleRow(labelText: String, switchView: SwitchCompat): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedShape(COLOR_ELEVATED, 10, COLOR_BORDER, 1)
+            setPadding(dp(12), dp(8), dp(10), dp(8))
+            addView(
+                TextView(this@PermissionsSetupActivity).apply {
+                    text = labelText
+                    setTextColor(Color.parseColor(COLOR_TEXT_PRIMARY))
+                    textSize = 12f
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            )
+            addView(switchView)
+        }
+    }
+
+    private fun makeButton(
+        text: String,
+        fillHex: String,
+        textHex: String,
+        strokeHex: String? = null,
+        onClick: () -> Unit
+    ): TextView {
+        val shape = roundedShape(fillHex, 10, strokeHex, 1)
+        val ripple = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
+            shape,
+            shape
+        )
+        return TextView(this).apply {
+            this.text = text
+            setTextColor(Color.parseColor(textHex))
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = ripple
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun roundedShape(
+        fillHex: String,
+        radiusDp: Int,
+        strokeHex: String? = null,
+        strokeDp: Int = 1
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(Color.parseColor(fillHex))
+            if (strokeHex != null) {
+                setStroke(dp(strokeDp), Color.parseColor(strokeHex))
+            }
+        }
+    }
+
+    private fun marginTopParams(topDp: Int): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = dp(topDp)
+        }
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private const val COLOR_BG = "#0B0F19"
+        private const val COLOR_SURFACE = "#131A2B"
+        private const val COLOR_ELEVATED = "#1C253B"
+        private const val COLOR_BORDER = "#2A3654"
+        private const val COLOR_PRIMARY = "#38BDF8"
+        private const val COLOR_OK = "#22C55E"
+        private const val COLOR_OK_DIM = "#113322"
+        private const val COLOR_WARN = "#F59E0B"
+        private const val COLOR_WARN_DIM = "#3A280B"
+        private const val COLOR_STRICT = "#EF4444"
+        private const val COLOR_STRICT_DIM = "#3A161D"
+        private const val COLOR_TEXT_PRIMARY = "#E2E8F0"
+        private const val COLOR_TEXT_SECONDARY = "#94A3B8"
+
+        fun isAccessibilityEnabled(context: Context): Boolean {
+            if (VajraAccessibilityService.isConnected) return true
+            return try {
+                val enabled = Settings.Secure.getInt(
+                    context.contentResolver,
+                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                    0
+                )
+                if (enabled != 1) return false
+                val flat = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ) ?: return false
+                val target = ComponentName(context, VajraAccessibilityService::class.java)
+                flat.split(":").any { entry ->
+                    ComponentName.unflattenFromString(entry) == target
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun isPostNotificationsGranted(context: Context): Boolean {
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+        }
+
+        fun isBatteryUnrestricted(context: Context): Boolean {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                ?: return false
+            return pm.isIgnoringBatteryOptimizations(context.packageName)
+        }
+    }
+}
+
