@@ -534,4 +534,8 @@ class StudyHubActivity : AppCompatActivity() {
         private const val COLOR_PRIMARY_DIM = "#16324A"
         private const val COLOR_STRICT = "#EF4444"
         private const val COLOR_STRICT_DIM = "#3A161D"
-        private const val C
+                private const val COLOR_TEXT_PRIMARY = "#E2E8F0"
+        private const val COLOR_TEXT_SECONDARY = "#94A3B8"
+    }
+}
+
