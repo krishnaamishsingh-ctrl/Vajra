@@ -545,4 +545,236 @@ class MainActivity : AppCompatActivity() {
 
         binding.layoutPresets.visibility = if (currentMode == FocusMode.TIMER) {
             View.VISIBLE
-        } else 
+                } else {
+            View.GONE
+        }
+
+        if (currentMode == FocusMode.TIMER) {
+            val minutes = prefs.timerMinutes
+            styleSelectorButton(binding.btnPreset15, minutes == 15, !isRunning)
+            styleSelectorButton(binding.btnPreset25, minutes == 25, !isRunning)
+            styleSelectorButton(binding.btnPreset45, minutes == 45, !isRunning)
+            styleSelectorButton(binding.btnPreset60, minutes == 60, !isRunning)
+        }
+
+        if (currentMode == FocusMode.POMODORO && (!isStrictRunning || prefs.isRunning)) {
+            binding.tvPomodoroRound.visibility = View.VISIBLE
+            binding.tvPomodoroRound.text = when (prefs.pomodoroRound) {
+                PomodoroRound.FOCUS -> getString(R.string.pomodoro_focus_round)
+                PomodoroRound.BREAK -> getString(R.string.pomodoro_break_round)
+            }
+            binding.tvPomodoroRound.alpha = if (isRunning) 0.7f else 1.0f
+        } else {
+            binding.tvPomodoroRound.visibility = View.GONE
+        }
+    }
+
+    private fun renderClockAndProgress(isStrictRunning: Boolean, isNormalRunning: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val indicatorColor = if (isStrictRunning) {
+            getColor(R.color.accent_strict)
+        } else {
+            getColor(R.color.accent_primary)
+        }
+        binding.progressTimer.setIndicatorColor(indicatorColor)
+
+        if (isStrictRunning) {
+            val remainingMs = store.getRemainingMillis()
+            val totalMs = prefs.targetDurationMs.coerceAtLeast(remainingMs).coerceAtLeast(1L)
+            val displaySeconds = (remainingMs + 999L) / 1000L
+            binding.tvTimerDisplay.text = FocusTimerService.formatClockSeconds(displaySeconds)
+            val elapsed = (totalMs - remainingMs).coerceIn(0L, totalMs)
+            val progress = ((elapsed * PROGRESS_MAX) / totalMs).toInt()
+            binding.progressTimer.setProgressCompat(progress, false)
+            return
+        }
+
+        if (prefs.mode == FocusMode.STOPWATCH) {
+            val elapsedMs = if (isNormalRunning) prefs.getStopwatchElapsedMs(now) else 0L
+            val elapsedSeconds = elapsedMs / 1000L
+            binding.tvTimerDisplay.text = FocusTimerService.formatClockSeconds(elapsedSeconds)
+            val cycleProgress = if (isNormalRunning) {
+                (((elapsedSeconds % 60L) * PROGRESS_MAX) / 60L).toInt()
+            } else {
+                0
+            }
+            binding.progressTimer.setProgressCompat(cycleProgress, false)
+            return
+        }
+
+        val totalMs = if (isNormalRunning) {
+            prefs.targetDurationMs.coerceAtLeast(1L)
+        } else {
+            prefs.getSelectedDurationMs().coerceAtLeast(1L)
+        }
+
+        val remainingMs = if (isNormalRunning) {
+            prefs.getRemainingMs(now)
+        } else {
+            prefs.getSelectedDurationMs()
+        }
+
+        val displaySeconds = if (isNormalRunning) {
+            (remainingMs + 999L) / 1000L
+        } else {
+            remainingMs / 1000L
+        }
+
+        binding.tvTimerDisplay.text = FocusTimerService.formatClockSeconds(displaySeconds)
+
+        val progress = if (isNormalRunning) {
+            val elapsed = (totalMs - remainingMs).coerceIn(0L, totalMs)
+            ((elapsed * PROGRESS_MAX) / totalMs).toInt()
+        } else {
+            0
+        }
+        binding.progressTimer.setProgressCompat(progress, false)
+    }
+
+    private fun renderStrictModeChecklist(isRunning: Boolean, isStrictRunning: Boolean) {
+        val strictEnabled = if (isStrictRunning) {
+            true
+        } else {
+            prefs.strictModeEnabled && prefs.mode != FocusMode.STOPWATCH
+        }
+        val accEnabled = PermissionsSetupActivity.isAccessibilityEnabled(this)
+
+        isUpdatingStrictSwitch = true
+        if (binding.switchStrictMode.isChecked != strictEnabled) {
+            binding.switchStrictMode.isChecked = strictEnabled
+        }
+        isUpdatingStrictSwitch = false
+        binding.switchStrictMode.isEnabled = !isRunning && prefs.mode != FocusMode.STOPWATCH
+
+        val lockPills = listOf(
+            binding.tvLockStatus1,
+            binding.tvLockStatus2,
+            binding.tvLockStatus3,
+            binding.tvLockStatus4,
+            binding.tvLockStatus5
+        )
+
+        lockPills.forEach { pill ->
+            updateLockStatusPill(
+                pill = pill,
+                isStrictEnabled = strictEnabled,
+                isStrictRunning = isStrictRunning,
+                isAccessibilityReady = accEnabled
+            )
+        }
+    }
+
+    private fun updateLockStatusPill(
+        pill: TextView,
+        isStrictEnabled: Boolean,
+        isStrictRunning: Boolean,
+        isAccessibilityReady: Boolean
+    ) {
+        when {
+            isStrictRunning && isAccessibilityReady -> {
+                pill.text = "LOCKED"
+                pill.setTextColor(getColor(R.color.accent_strict))
+                pill.backgroundTintList = ColorStateList.valueOf(getColor(R.color.accent_strict_dim))
+            }
+            isStrictRunning -> {
+                pill.text = "CHECK"
+                pill.setTextColor(getColor(R.color.accent_amber))
+                pill.backgroundTintList = ColorStateList.valueOf(getColor(R.color.accent_amber_dim))
+            }
+            isStrictEnabled && isAccessibilityReady -> {
+                pill.text = "READY"
+                pill.setTextColor(getColor(R.color.accent_primary))
+                pill.backgroundTintList = ColorStateList.valueOf(getColor(R.color.accent_primary_dim))
+            }
+            isStrictEnabled -> {
+                pill.text = "SETUP"
+                pill.setTextColor(getColor(R.color.accent_amber))
+                pill.backgroundTintList = ColorStateList.valueOf(getColor(R.color.accent_amber_dim))
+            }
+            else -> {
+                pill.text = getString(R.string.lock_status_off)
+                pill.setTextColor(getColor(R.color.text_secondary))
+                pill.backgroundTintList = ColorStateList.valueOf(getColor(R.color.surface_elevated))
+            }
+        }
+    }
+
+    private fun renderActionButton(isStrictRunning: Boolean, isNormalRunning: Boolean) {
+        val button = binding.btnMainAction
+        when {
+            isStrictRunning -> {
+                button.text = getString(R.string.btn_strict_locked)
+                button.isEnabled = false
+                button.backgroundTintList = ColorStateList.valueOf(getColor(R.color.accent_strict_dim))
+                button.setTextColor(getColor(R.color.accent_strict))
+                binding.tvStrictEscapeHint.text = "Strict Mode locked — sirf Study Hub open hoga"
+                binding.tvStrictEscapeHint.visibility = View.VISIBLE
+            }
+            isNormalRunning -> {
+                button.text = getString(R.string.btn_stop_focus)
+                button.isEnabled = true
+                button.backgroundTintList = ColorStateList.valueOf(getColor(R.color.surface_elevated))
+                button.setTextColor(getColor(R.color.text_primary))
+                binding.tvStrictEscapeHint.text = "Normal Focus ON — distracting apps & Shorts blocked"
+                binding.tvStrictEscapeHint.visibility = View.VISIBLE
+            }
+            else -> {
+                val showStrictStyle = prefs.strictModeEnabled && prefs.mode != FocusMode.STOPWATCH
+                button.text = getString(R.string.btn_start_focus)
+                button.isEnabled = true
+                val bgColor = if (showStrictStyle) {
+                    getColor(R.color.accent_strict)
+                } else {
+                    getColor(R.color.accent_primary)
+                }
+                val textColor = if (showStrictStyle) {
+                    getColor(R.color.text_primary)
+                } else {
+                    getColor(R.color.bg_primary)
+                }
+                button.backgroundTintList = ColorStateList.valueOf(bgColor)
+                button.setTextColor(textColor)
+                binding.tvStrictEscapeHint.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun styleSelectorButton(
+        button: MaterialButton,
+        isSelected: Boolean,
+        isInteractive: Boolean
+    ) {
+        button.isEnabled = isInteractive
+        if (isSelected) {
+            button.backgroundTintList = ColorStateList.valueOf(getColor(R.color.accent_primary_dim))
+            button.strokeColor = ColorStateList.valueOf(getColor(R.color.accent_primary))
+            button.setTextColor(getColor(R.color.accent_primary))
+        } else {
+            button.backgroundTintList = ColorStateList.valueOf(getColor(R.color.surface_elevated))
+            button.strokeColor = ColorStateList.valueOf(getColor(R.color.border_subtle))
+            button.setTextColor(getColor(R.color.text_secondary))
+        }
+        button.alpha = if (isInteractive) 1.0f else 0.6f
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
+    companion object {
+        private const val PROGRESS_MAX = 1000
+
+        private const val COLOR_BG = "#0B0F19"
+        private const val COLOR_SURFACE = "#131A2B"
+        private const val COLOR_ELEVATED = "#1C253B"
+        private const val COLOR_BORDER = "#2A3654"
+        private const val COLOR_PRIMARY = "#38BDF8"
+        private const val COLOR_PRIMARY_DIM = "#16324A"
+        private const val COLOR_OK = "#22C55E"
+        private const val COLOR_OK_DIM = "#113322"
+        private const val COLOR_WARN = "#F59E0B"
+        private const val COLOR_WARN_DIM = "#3A280B"
+        private const val COLOR_TEXT_PRIMARY = "#E2E8F0"
+    }
+}
+
